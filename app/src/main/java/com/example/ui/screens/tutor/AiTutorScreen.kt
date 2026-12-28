@@ -1,0 +1,429 @@
+package com.example.ui.screens.tutor
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.MindForgeSubjects
+import com.example.R
+import com.example.data.local.ExplanationLevel
+import com.example.data.local.TutorMessage
+import com.example.ui.components.ErrorBanner
+import com.example.ui.components.FormattedStudyText
+import com.example.ui.components.SubjectTag
+import com.example.ui.theme.CyanSpark
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.MindForgeTokens
+import com.example.ui.theme.NeuralViolet
+import com.example.ui.viewmodel.TutorViewModel
+
+private val QUICK_PROMPTS = listOf(
+    "Explain Newton's 2nd Law step by step with an example",
+    "What is the intuition behind eigenvalues and eigenvectors?",
+    "Break down Le Chatelier's principle in simple terms",
+    "How does Big-O notation compare O(n log n) vs O(n²)?",
+)
+
+@Composable
+fun AiTutorScreen(
+    viewModel: TutorViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    var input by remember { mutableStateOf("") }
+    var showClearDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, uiState.isResponding) {
+        val totalItems = messages.size + if (uiState.isResponding) 1 else 0
+        if (totalItems > 0) {
+            listState.animateScrollToItem(totalItems - 1)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .testTag("ai_tutor_screen"),
+    ) {
+        // Header + Controls
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "AI Tutor",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "${uiState.subject} • ${uiState.level.label} level",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (messages.isNotEmpty()) {
+                    IconButton(onClick = { showClearDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteSweep,
+                            contentDescription = "Clear chat history",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Explanation Level Selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ExplanationLevel.entries.forEach { lvl ->
+                    FilterChip(
+                        selected = uiState.level == lvl,
+                        onClick = { viewModel.setLevel(lvl) },
+                        label = { Text(lvl.label) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Subject Selector
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(MindForgeSubjects.all) { subj ->
+                    FilterChip(
+                        selected = uiState.subject == subj,
+                        onClick = { viewModel.setSubject(subj) },
+                        label = { Text(subj) },
+                    )
+                }
+            }
+        }
+
+        if (uiState.error != null) {
+            ErrorBanner(
+                message = uiState.error!!,
+                onDismiss = viewModel::dismissError,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+
+        // Conversation List
+        if (messages.isEmpty() && !uiState.isResponding) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    val previewPainter = if (LocalInspectionMode.current) {
+                        painterResource(R.drawable.img_tutor_orb)
+                    } else null
+                    AsyncImage(
+                        model = R.drawable.img_tutor_orb,
+                        contentDescription = "AI Tutor visual",
+                        placeholder = previewPainter,
+                        error = previewPainter,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(190.dp)
+                            .aspectRatio(4f / 3f)
+                            .clip(RoundedCornerShape(22.dp)),
+                    )
+                }
+                item {
+                    Text(
+                        text = "Ask anything academic",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Get step-by-step derivations, plain-language intuition, worked examples, and formula breakdowns adapted to your level.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                items(QUICK_PROMPTS) { prompt ->
+                    Surface(
+                        onClick = { viewModel.sendQuestion(prompt) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    ChatBubble(message = msg)
+                }
+                if (uiState.isResponding) {
+                    item(key = "streaming_bubble") {
+                        StreamingBubble(text = uiState.streamingReply)
+                    }
+                }
+            }
+        }
+
+        // Composer Bar
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            border = BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.5f)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text("Ask a question or paste a formula…") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tutor_question_input"),
+                )
+                if (uiState.isResponding) {
+                    IconButton(
+                        onClick = viewModel::cancelResponse,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .testTag("tutor_stop_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop generating",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            if (input.isNotBlank()) {
+                                viewModel.sendQuestion(input)
+                                input = ""
+                            }
+                        },
+                        enabled = input.isNotBlank(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (input.isNotBlank()) Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))
+                                else Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                    )
+                                )
+                            )
+                            .testTag("tutor_send_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send question",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear tutor history?") },
+            text = { Text("This deletes your locally saved AI Tutor conversation messages.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearConversation()
+                        showClearDialog = false
+                    }
+                ) {
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChatBubble(message: TutorMessage) {
+    val isUser = message.role == "user"
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 320.dp),
+            shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isUser) 18.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 18.dp,
+            ),
+            color = if (isUser) ElectricBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = if (isUser) null else BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.65f)),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!isUser) {
+                    SubjectTag(
+                        label = "${message.subject} • ${message.level}",
+                        accent = CyanSpark,
+                    )
+                    FormattedStudyText(markdown = message.content)
+                } else {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingBubble(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 320.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, CyanSpark.copy(alpha = 0.5f)),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = if (text.isEmpty()) "Thinking step by step…" else "Streaming reply…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanSpark,
+                    )
+                }
+                if (text.isNotEmpty()) {
+                    FormattedStudyText(markdown = text)
+                }
+            }
+        }
+    }
+}
