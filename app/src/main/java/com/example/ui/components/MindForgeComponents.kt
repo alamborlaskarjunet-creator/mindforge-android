@@ -75,7 +75,7 @@ fun MindForgeLogoBadge(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF081025)),
+            .background(Color(0xFF061125)),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
