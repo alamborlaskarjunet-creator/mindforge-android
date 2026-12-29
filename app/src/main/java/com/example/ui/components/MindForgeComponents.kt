@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,11 +67,6 @@ fun MindForgeLogoBadge(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
 ) {
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.ic_aevyra_glyph)
-    } else {
-        null
-    }
     Box(
         modifier = modifier
             .size(size)
@@ -78,13 +74,11 @@ fun MindForgeLogoBadge(
             .background(Color(0xFF061326)),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(
-            model = R.drawable.ic_aevyra_glyph,
+        Image(
+            painter = painterResource(R.drawable.ic_aevyra_glyph),
             contentDescription = "Aevyra logo",
-            placeholder = previewPainter,
-            error = previewPainter,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(3.dp),
         )
     }
 }
