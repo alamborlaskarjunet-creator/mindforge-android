@@ -5,6 +5,7 @@ import com.example.data.ai.AiStudyService
 import com.example.data.ai.FirebaseGeminiService
 import com.example.data.local.MindForgeDatabase
 import com.example.data.local.PreferencesStore
+import com.example.data.network.ConnectivityObserver
 import com.example.data.pdf.DocumentImporter
 import com.example.data.repository.MindForgeRepository
 
@@ -28,6 +29,7 @@ class MindForgeContainer(context: Context) {
     val preferencesStore: PreferencesStore by lazy { PreferencesStore(appContext) }
     val documentImporter: DocumentImporter by lazy { DocumentImporter(appContext) }
     val aiService: AiStudyService by lazy { FirebaseGeminiService() }
+    val connectivityObserver: ConnectivityObserver by lazy { ConnectivityObserver(appContext) }
     val repository: MindForgeRepository by lazy {
         MindForgeRepository(database, documentImporter, aiService)
     }

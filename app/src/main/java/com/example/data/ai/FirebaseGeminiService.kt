@@ -76,8 +76,9 @@ class FirebaseGeminiService : AiStudyService {
     )
 
     private val noteSystemPrompt =
-        "You are MindForge ForgeNotes, an academic study assistant. " +
+        "You are Aevyra ForgeNotes, an academic study assistant. " +
             "Strictly base every statement, definition, formula, and bullet ONLY on the provided study material. " +
+            "Clearly label any brief clarifying context with '[AI Note]' so learners can distinguish source facts from explanations. " +
             "If the source material does not contain information needed for a section (for example, no formulas appear), " +
             "explicitly state that the source does not include it. Never fabricate facts, citations, or formulas. " +
             "Use clean headings (##), concise bullet points (- ), bold key terms (**term**), and wrap mathematical formulas in backticks."
@@ -171,6 +172,10 @@ class FirebaseGeminiService : AiStudyService {
                 "Extract all mathematical, scientific, or logical formulas explicitly present in the source. Show each formula inside backticks, define every variable stated in the source, and explain its use. If no formulas appear in the source, clearly state that none were found."
             NoteCategory.KEY_POINTS ->
                 "Extract a crisp, prioritized list of the most important exam-ready key points strictly grounded in the source."
+            NoteCategory.REVISION_NOTES ->
+                "Create rapid-revision cheat-sheet notes structured for exam recall: core ideas, quick checks, common pitfalls mentioned in the source, and brief recap bullets."
+            NoteCategory.QA_CARDS ->
+                "Generate 6 to 8 question-and-answer study cards strictly grounded in the source. Format each as '**Q:** ...' followed on the next line by '**A:** ...'."
         }
 
         val prompt = buildGroundedContent(material, pdfBytes) {
@@ -218,7 +223,7 @@ class FirebaseGeminiService : AiStudyService {
         subject: String,
         level: ExplanationLevel,
     ): Flow<String> = flow {
-        val systemText = "You are MindForge AI Tutor specializing in $subject and academic subjects. " +
+        val systemText = "You are Aevyra AI Tutor specializing in $subject and academic subjects. " +
             "Explanation level: ${level.label}. ${level.guidance} " +
             "Provide step-by-step reasoning, clear examples, and explain mathematical formulas clearly using readable notation in backticks. " +
             "Be accurate, honest when a premise is ambiguous, and concise."
@@ -481,6 +486,8 @@ fun friendlyAiError(error: Throwable): String {
             "The AI request timed out. Check your connection and try again."
         error is QuotaExceededException || "429" in msg || "quota" in msg || "rate limit" in msg ->
             "AI rate limit reached. Please wait a moment and try again."
+        "default firebaseapp is not initialized" in msg || "firebaseapp" in msg ->
+            "Firebase is not initialized yet. Verify app/google-services.json matches this app package and restart."
         "app check" in msg || "403" in msg ->
             "AI service verification failed (403). Please ensure the app is launched from a configured environment."
         "unable to resolve host" in msg || "network" in msg || "offline" in msg || "connect" in msg ->

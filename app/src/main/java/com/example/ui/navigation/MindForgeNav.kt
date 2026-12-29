@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -54,12 +55,15 @@ import com.example.ui.screens.map.KnowledgeMapScreen
 import com.example.ui.screens.profile.ProfileScreen
 import com.example.ui.screens.progress.ProgressScreen
 import com.example.ui.screens.quiz.ForgeQuizScreen
+import com.example.ui.screens.search.GlobalSearchScreen
 import com.example.ui.screens.tutor.AiTutorScreen
 import com.example.ui.viewmodel.HomeViewModel
 import com.example.ui.viewmodel.KnowledgeMapViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.ProgressViewModel
+import com.example.ui.viewmodel.QuizPhase
 import com.example.ui.viewmodel.QuizViewModel
+import com.example.ui.viewmodel.SearchViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.TutorViewModel
 
@@ -69,12 +73,14 @@ object Routes {
     const val TUTOR = "tutor"
     const val PROGRESS = "progress"
     const val PROFILE = "profile"
+    const val SEARCH = "search"
     const val MATERIAL_DETAIL = "material/{materialId}"
-    const val QUIZ = "quiz?materialId={materialId}"
+    const val QUIZ = "quiz?materialId={materialId}&showHistory={showHistory}"
     const val KNOWLEDGE_MAP = "knowledgemap?mapId={mapId}"
 
     fun materialDetail(id: Long) = "material/$id"
-    fun quiz(materialId: Long = -1L) = "quiz?materialId=$materialId"
+    fun quiz(materialId: Long = -1L, showHistory: Boolean = false) =
+        "quiz?materialId=$materialId&showHistory=$showHistory"
     fun knowledgeMap(mapId: Long = -1L) = "knowledgemap?mapId=$mapId"
 }
 
@@ -97,10 +103,12 @@ private val bottomTabs = listOf(
 fun MindForgeApp(
     container: MindForgeContainer,
     settingsViewModel: SettingsViewModel,
+    hapticsEnabled: Boolean = true,
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val isOnline by container.connectivityObserver.isOnline.collectAsStateWithLifecycle()
 
     val showChrome = currentRoute in bottomTabs.map { it.route }
 
@@ -121,6 +129,9 @@ fun MindForgeApp(
     })
     val progressVm: ProgressViewModel = viewModel(factory = simpleFactory {
         ProgressViewModel(container.repository)
+    })
+    val searchVm: SearchViewModel = viewModel(factory = simpleFactory {
+        SearchViewModel(container.repository)
     })
 
     val navigateToTab: (String) -> Unit = { route ->
@@ -205,12 +216,23 @@ fun MindForgeApp(
                         composable(Routes.HOME) {
                             HomeScreen(
                                 viewModel = homeVm,
+                                isOnline = isOnline,
+                                onOpenSearch = { navController.navigate(Routes.SEARCH) },
                                 onOpenLibrary = { navigateToTab(Routes.LIBRARY) },
                                 onOpenMaterial = { id -> navController.navigate(Routes.materialDetail(id)) },
                                 onOpenTutor = { navigateToTab(Routes.TUTOR) },
                                 onOpenQuiz = { navController.navigate(Routes.quiz()) },
                                 onOpenKnowledgeMap = { navController.navigate(Routes.knowledgeMap()) },
                                 onOpenProgress = { navigateToTab(Routes.PROGRESS) },
+                            )
+                        }
+                        composable(Routes.SEARCH) {
+                            GlobalSearchScreen(
+                                viewModel = searchVm,
+                                onBack = { navController.popBackStack() },
+                                onOpenMaterial = { id -> navController.navigate(Routes.materialDetail(id)) },
+                                onOpenTutor = { navigateToTab(Routes.TUTOR) },
+                                onOpenQuizHistory = { navController.navigate(Routes.quiz(showHistory = true)) },
                             )
                         }
                         composable(Routes.LIBRARY) {
@@ -233,7 +255,11 @@ fun MindForgeApp(
                             )
                         }
                         composable(Routes.TUTOR) {
-                            AiTutorScreen(viewModel = tutorVm)
+                            AiTutorScreen(
+                                viewModel = tutorVm,
+                                isOnline = isOnline,
+                                hapticsEnabled = hapticsEnabled,
+                            )
                         }
                         composable(
                             route = Routes.QUIZ,
@@ -241,13 +267,19 @@ fun MindForgeApp(
                                 navArgument("materialId") {
                                     type = NavType.LongType
                                     defaultValue = -1L
-                                }
+                                },
+                                navArgument("showHistory") {
+                                    type = NavType.BoolType
+                                    defaultValue = false
+                                },
                             ),
                         ) { entry ->
                             val matId = entry.arguments?.getLong("materialId")?.takeIf { it > 0L }
+                            val showHistory = entry.arguments?.getBoolean("showHistory") ?: false
                             ForgeQuizScreen(
                                 viewModel = quizVm,
                                 initialMaterialId = matId,
+                                initialPhase = if (showHistory) QuizPhase.HISTORY else QuizPhase.SETUP,
                                 onBack = { navController.popBackStack() },
                             )
                         }

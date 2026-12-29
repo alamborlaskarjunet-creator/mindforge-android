@@ -23,10 +23,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,7 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -59,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.MindForgeSubjects
 import com.example.R
+import com.example.data.export.DocumentExporter
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.TutorMessage
 import com.example.ui.components.ErrorBanner
@@ -69,6 +80,9 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.MindForgeTokens
 import com.example.ui.theme.NeuralViolet
 import com.example.ui.viewmodel.TutorViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val QUICK_PROMPTS = listOf(
     "Explain Newton's 2nd Law step by step with an example",
@@ -80,14 +94,17 @@ private val QUICK_PROMPTS = listOf(
 @Composable
 fun AiTutorScreen(
     viewModel: TutorViewModel,
+    isOnline: Boolean,
+    hapticsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    var input by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     LaunchedEffect(messages.size, uiState.isResponding) {
         val totalItems = messages.size + if (uiState.isResponding) 1 else 0
@@ -134,7 +151,7 @@ fun AiTutorScreen(
                     }
                     Column {
                         Text(
-                            text = "AI Tutor",
+                            text = "Aevyra AI Tutor",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -156,6 +173,27 @@ fun AiTutorScreen(
                 }
             }
 
+            if (!isOnline) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MindForgeTokens.colors.warningContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = MindForgeTokens.colors.warning, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Offline — previous messages stay readable locally.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MindForgeTokens.colors.warning,
+                        )
+                    }
+                }
+            }
+
             // Explanation Level Selector
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -165,7 +203,7 @@ fun AiTutorScreen(
                     FilterChip(
                         selected = uiState.level == lvl,
                         onClick = { viewModel.setLevel(lvl) },
-                        label = { Text(lvl.label) },
+                        label = { Text(lvl.label, maxLines = 1) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -184,11 +222,22 @@ fun AiTutorScreen(
         }
 
         if (uiState.error != null) {
-            ErrorBanner(
-                message = uiState.error!!,
-                onDismiss = viewModel::dismissError,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                ErrorBanner(
+                    message = uiState.error!!,
+                    onDismiss = viewModel::dismissError,
+                )
+                if (uiState.lastFailedQuestion != null) {
+                    TextButton(
+                        onClick = viewModel::retryLastFailed,
+                        modifier = Modifier.align(Alignment.End).testTag("tutor_retry_button"),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Retry failed request")
+                    }
+                }
+            }
         }
 
         // Conversation List
@@ -224,7 +273,7 @@ fun AiTutorScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Get step-by-step derivations, plain-language intuition, worked examples, and formula breakdowns adapted to your level.",
+                        text = "Step-by-step derivations, plain-language intuition, worked examples, and formulas adapted to your level.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -255,7 +304,19 @@ fun AiTutorScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    ChatBubble(message = msg)
+                    ChatBubble(
+                        message = msg,
+                        timestamp = timeFmt.format(Date(msg.createdAt)),
+                        canRegenerate = msg.role != "user" && !uiState.isResponding && msg.id == messages.lastOrNull { it.role != "user" }?.id,
+                        onCopy = {
+                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            DocumentExporter.copyToClipboard(context, "Aevyra AI Tutor", msg.content)
+                        },
+                        onShare = {
+                            DocumentExporter.shareText(context, "Aevyra Tutor • ${msg.subject}", msg.content)
+                        },
+                        onRegenerate = { viewModel.regenerateLastResponse(msg) },
+                    )
                 }
                 if (uiState.isResponding) {
                     item(key = "streaming_bubble") {
@@ -265,7 +326,7 @@ fun AiTutorScreen(
             }
         }
 
-        // Composer Bar
+        // Composer Bar with Persisted Draft, Paste & Clear
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -274,16 +335,30 @@ fun AiTutorScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
+                    value = uiState.draftText,
+                    onValueChange = viewModel::updateDraft,
                     placeholder = { Text("Ask a question or paste a formula…") },
                     maxLines = 4,
                     shape = RoundedCornerShape(16.dp),
+                    trailingIcon = {
+                        if (uiState.draftText.isNotEmpty()) {
+                            IconButton(onClick = viewModel::clearDraft) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear draft", modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                val pasted = DocumentExporter.readFromClipboard(context)
+                                if (pasted != null) viewModel.updateDraft(pasted)
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("tutor_question_input"),
@@ -306,17 +381,17 @@ fun AiTutorScreen(
                 } else {
                     IconButton(
                         onClick = {
-                            if (input.isNotBlank()) {
-                                viewModel.sendQuestion(input)
-                                input = ""
+                            if (uiState.draftText.isNotBlank()) {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.sendQuestion(uiState.draftText)
                             }
                         },
-                        enabled = input.isNotBlank(),
+                        enabled = uiState.draftText.isNotBlank(),
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(
-                                if (input.isNotBlank()) Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))
+                                if (uiState.draftText.isNotBlank()) Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))
                                 else Brush.linearGradient(
                                     listOf(
                                         MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
@@ -341,7 +416,7 @@ fun AiTutorScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Clear tutor history?") },
-            text = { Text("This deletes your locally saved AI Tutor conversation messages.") },
+            text = { Text("This deletes your locally saved Aevyra AI Tutor conversation messages.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -360,14 +435,21 @@ fun AiTutorScreen(
 }
 
 @Composable
-private fun ChatBubble(message: TutorMessage) {
+private fun ChatBubble(
+    message: TutorMessage,
+    timestamp: String,
+    canRegenerate: Boolean,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onRegenerate: () -> Unit,
+) {
     val isUser = message.role == "user"
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier.widthIn(max = 330.dp),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -379,16 +461,66 @@ private fun ChatBubble(message: TutorMessage) {
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!isUser) {
-                    SubjectTag(
-                        label = "${message.subject} • ${message.level}",
-                        accent = CyanSpark,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SubjectTag(
+                            label = "${message.subject} • ${message.level}",
+                            accent = CyanSpark,
+                        )
+                        Text(
+                            text = timestamp,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     FormattedStudyText(markdown = message.content)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        IconButton(onClick = onCopy) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy response",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(onClick = onShare) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = "Share response",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (canRegenerate) {
+                            IconButton(onClick = onRegenerate) {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = "Regenerate response",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 } else {
+                    SelectionContainer {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                        )
+                    }
                     Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White,
+                        text = timestamp,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.align(Alignment.End),
                     )
                 }
             }
@@ -403,7 +535,7 @@ private fun StreamingBubble(text: String) {
         horizontalArrangement = Arrangement.Start,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier.widthIn(max = 330.dp),
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, CyanSpark.copy(alpha = 0.5f)),

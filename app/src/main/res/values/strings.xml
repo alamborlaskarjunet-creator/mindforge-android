@@ -1,3 +1,5 @@
 <resources>
-    <string name="app_name">MindForge</string>
+    <string name="app_name">Aevyra</string>
+    <string name="app_tagline">Understand More. Achieve Further.</string>
+    <string name="default_learner_name">Learner</string>
 </resources>

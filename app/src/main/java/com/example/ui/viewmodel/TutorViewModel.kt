@@ -11,6 +11,7 @@ import com.example.data.repository.MindForgeRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,14 +26,16 @@ private const val TAG = "TutorViewModel"
 data class TutorUiState(
     val subject: String = "Physics",
     val level: ExplanationLevel = ExplanationLevel.INTERMEDIATE,
+    val draftText: String = "",
     val isResponding: Boolean = false,
     val streamingReply: String = "",
     val error: String? = null,
+    val lastFailedQuestion: String? = null,
 )
 
 class TutorViewModel(
     private val repository: MindForgeRepository,
-    preferencesStore: PreferencesStore,
+    private val preferencesStore: PreferencesStore,
 ) : ViewModel() {
 
     val messages: StateFlow<List<TutorMessage>> = repository.tutorHistory.stateIn(
@@ -45,12 +48,17 @@ class TutorViewModel(
     val uiState: StateFlow<TutorUiState> = _uiState.asStateFlow()
 
     private var replyJob: Job? = null
+    private var draftSaveJob: Job? = null
 
     init {
         viewModelScope.launch {
             val prefs = preferencesStore.preferences.first()
             _uiState.update {
-                it.copy(subject = prefs.defaultSubject, level = prefs.defaultTutorLevel)
+                it.copy(
+                    subject = prefs.defaultSubject,
+                    level = prefs.defaultTutorLevel,
+                    draftText = prefs.tutorDraft,
+                )
             }
         }
     }
@@ -63,7 +71,22 @@ class TutorViewModel(
         _uiState.update { it.copy(level = level, error = null) }
     }
 
-    fun sendQuestion(rawQuestion: String) {
+    fun updateDraft(text: String) {
+        _uiState.update { it.copy(draftText = text) }
+        draftSaveJob?.cancel()
+        draftSaveJob = viewModelScope.launch {
+            delay(350)
+            preferencesStore.setTutorDraft(text)
+        }
+    }
+
+    fun clearDraft() {
+        _uiState.update { it.copy(draftText = "") }
+        draftSaveJob?.cancel()
+        viewModelScope.launch { preferencesStore.setTutorDraft("") }
+    }
+
+    fun sendQuestion(rawQuestion: String, saveUserMessage: Boolean = true) {
         val question = rawQuestion.trim()
         if (question.isEmpty() || _uiState.value.isResponding) return
 
@@ -72,10 +95,21 @@ class TutorViewModel(
         val historySnapshot = messages.value
 
         replyJob?.cancel()
-        _uiState.update { it.copy(isResponding = true, streamingReply = "", error = null) }
+        if (saveUserMessage) clearDraft()
+
+        _uiState.update {
+            it.copy(
+                isResponding = true,
+                streamingReply = "",
+                error = null,
+                lastFailedQuestion = null,
+            )
+        }
 
         replyJob = viewModelScope.launch {
-            repository.saveTutorMessage("user", question, currentSubject, currentLevel)
+            if (saveUserMessage) {
+                repository.saveTutorMessage("user", question, currentSubject, currentLevel)
+            }
             val buffer = StringBuilder()
             try {
                 repository.streamTutorReply(
@@ -96,20 +130,28 @@ class TutorViewModel(
                         title = question.take(40),
                         durationMinutes = 4,
                     )
-                    _uiState.update { it.copy(isResponding = false, streamingReply = "") }
+                    _uiState.update {
+                        it.copy(isResponding = false, streamingReply = "", lastFailedQuestion = null)
+                    }
                 } else {
                     _uiState.update {
                         it.copy(
                             isResponding = false,
                             streamingReply = "",
-                            error = "AI Tutor returned an empty reply. Please rephrase and try again.",
+                            error = "AI Tutor returned an empty reply. Please retry.",
+                            lastFailedQuestion = question,
                         )
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Tutor stream timed out", e)
                 _uiState.update {
-                    it.copy(isResponding = false, streamingReply = "", error = friendlyAiError(e))
+                    it.copy(
+                        isResponding = false,
+                        streamingReply = "",
+                        error = friendlyAiError(e),
+                        lastFailedQuestion = question,
+                    )
                 }
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(isResponding = false, streamingReply = "") }
@@ -117,9 +159,34 @@ class TutorViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Tutor stream failed", e)
                 _uiState.update {
-                    it.copy(isResponding = false, streamingReply = "", error = friendlyAiError(e))
+                    it.copy(
+                        isResponding = false,
+                        streamingReply = "",
+                        error = friendlyAiError(e),
+                        lastFailedQuestion = question,
+                    )
                 }
             }
+        }
+    }
+
+    fun retryLastFailed() {
+        val failed = _uiState.value.lastFailedQuestion ?: return
+        sendQuestion(failed, saveUserMessage = false)
+    }
+
+    fun regenerateLastResponse(modelMessage: TutorMessage) {
+        if (_uiState.value.isResponding) return
+        val all = messages.value
+        val modelIndex = all.indexOfFirst { it.id == modelMessage.id }
+        val precedingUser = if (modelIndex > 0) {
+            all.subList(0, modelIndex).lastOrNull { it.role == "user" }
+        } else null
+        if (precedingUser == null) return
+
+        viewModelScope.launch {
+            repository.deleteTutorMessage(modelMessage.id)
+            sendQuestion(precedingUser.content, saveUserMessage = false)
         }
     }
 
@@ -133,7 +200,7 @@ class TutorViewModel(
         cancelResponse()
         viewModelScope.launch {
             repository.clearTutorHistory()
-            _uiState.update { it.copy(error = null) }
+            _uiState.update { it.copy(error = null, lastFailedQuestion = null) }
         }
     }
 

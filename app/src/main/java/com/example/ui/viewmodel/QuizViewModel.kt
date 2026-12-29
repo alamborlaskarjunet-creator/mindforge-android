@@ -34,6 +34,7 @@ data class ActiveQuizState(
     val isSubmitted: Boolean = false,
     val correctCount: Int = 0,
     val weakTopics: List<String> = emptyList(),
+    val userAnswers: Map<Int, Int> = emptyMap(),
 )
 
 data class QuizUiState(
@@ -106,18 +107,16 @@ class QuizViewModel(
     fun setQuestionCount(count: Int) = _uiState.update { it.copy(questionCount = count.coerceIn(3, 10)) }
     fun toggleMcq() = _uiState.update {
         val next = !it.includeMcq
-        if (!next && !it.includeTf()) it else it.copy(includeMcq = next)
+        if (!next && !it.includeTrueFalse) it else it.copy(includeMcq = next)
     }
     fun toggleTf() = _uiState.update {
         val next = !it.includeTrueFalse
         if (!next && !it.includeMcq) it else it.copy(includeTrueFalse = next)
     }
-    private fun QuizUiState.includeTf() = includeTrueFalse
 
     fun generateQuiz() {
         val state = _uiState.value
         if (state.isGenerating) return
-
         generateJob?.cancel()
         _uiState.update { it.copy(isGenerating = true, error = null) }
 
@@ -144,9 +143,7 @@ class QuizViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quiz generation failed", e)
-                _uiState.update {
-                    it.copy(isGenerating = false, error = friendlyAiError(e))
-                }
+                _uiState.update { it.copy(isGenerating = false, error = friendlyAiError(e)) }
             }
         }
     }
@@ -155,6 +152,16 @@ class QuizViewModel(
         generateJob?.cancel()
         generateJob = null
         _uiState.update { it.copy(isGenerating = false) }
+    }
+
+    fun retakeActiveQuiz() {
+        val active = _uiState.value.active ?: return
+        _uiState.update {
+            it.copy(
+                phase = QuizPhase.ACTIVE,
+                active = ActiveQuizState(quiz = active.quiz, questions = active.questions),
+            )
+        }
     }
 
     fun retakeSavedQuiz(quizId: Long) {
@@ -177,7 +184,6 @@ class QuizViewModel(
 
     fun selectOption(optionIndex: Int) {
         val active = _uiState.value.active ?: return
-        // Lock selection once submitted so answers cannot be changed after reveal.
         if (active.isSubmitted) return
         _uiState.update { it.copy(active = active.copy(selectedOption = optionIndex)) }
     }
@@ -191,6 +197,7 @@ class QuizViewModel(
         val isCorrect = selected == current.correctIndex
         val updatedCorrect = active.correctCount + if (isCorrect) 1 else 0
         val updatedWeak = if (isCorrect) active.weakTopics else active.weakTopics + current.topicTag
+        val updatedAnswers = active.userAnswers + (active.currentIndex to selected)
 
         _uiState.update {
             it.copy(
@@ -198,6 +205,7 @@ class QuizViewModel(
                     isSubmitted = true,
                     correctCount = updatedCorrect,
                     weakTopics = updatedWeak,
+                    userAnswers = updatedAnswers,
                 )
             )
         }

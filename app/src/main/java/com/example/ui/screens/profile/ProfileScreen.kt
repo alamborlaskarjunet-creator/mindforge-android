@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import com.example.ui.theme.CyanSpark
 import com.example.ui.theme.MindForgeTokens
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsViewModel
+import kotlin.math.roundToInt
 
 @Composable
 fun ProfileScreen(
@@ -85,7 +87,7 @@ fun ProfileScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "MindForge Local Workspace • Offline-Ready",
+                        text = "Aevyra — Understand More. Achieve Further.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -139,10 +141,10 @@ fun ProfileScreen(
             }
         }
 
-        // Appearance Theme Toggle (Dark / Light / System)
+        // Appearance & Reading Comfort
         item {
             MindForgeCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                Text("Appearance & Accessibility", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -168,6 +170,68 @@ fun ProfileScreen(
                         selected = prefs.themeMode == ThemeMode.SYSTEM,
                         onClick = { viewModel.setThemeMode(ThemeMode.SYSTEM) },
                         modifier = Modifier.weight(1f).testTag("theme_system_chip"),
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Reading Text Size", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "${(prefs.textScale * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CyanSpark,
+                    )
+                }
+                Slider(
+                    value = prefs.textScale,
+                    onValueChange = { viewModel.setTextScale((it * 20).roundToInt() / 20f) },
+                    valueRange = 0.85f..1.25f,
+                    steps = 7,
+                    modifier = Modifier.testTag("text_scale_slider"),
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Haptic Feedback", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Subtle touch response on tutor actions",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.hapticsEnabled,
+                        onCheckedChange = viewModel::setHapticsEnabled,
+                        modifier = Modifier.testTag("haptics_toggle"),
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Study Reminder Preference", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Saves your preference locally (OS push scheduling not yet enabled)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.remindersEnabled,
+                        onCheckedChange = viewModel::setRemindersEnabled,
+                        modifier = Modifier.testTag("reminders_toggle"),
                     )
                 }
             }
@@ -229,7 +293,7 @@ fun ProfileScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "• All imported PDFs, notes, quizzes, maps, and sessions are stored privately on your device using Room Database.\n" +
-                        "• MindForge requests zero broad storage permissions — files are opened only via Android's document picker.\n" +
+                        "• Aevyra requests zero broad storage permissions — files are opened only via Android's document picker.\n" +
                         "• Documents are never uploaded automatically. Content is sent to Gemini only when you tap a Generate, Quiz, Map, or Tutor action.\n" +
                         "• AI calls are secured via Firebase AI Logic and App Check attestation — no API key is bundled in the app.",
                     style = MaterialTheme.typography.bodySmall,
@@ -247,7 +311,7 @@ fun ProfileScreen(
                 Text("Local Data Control", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Permanently remove all saved study materials, PDF copies, generated notes, quizzes, maps, chat history, and session logs from this device.",
+                    text = "Permanently remove all saved study materials, PDF copies, generated notes, quizzes, maps, chat history, search history, and session logs from this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

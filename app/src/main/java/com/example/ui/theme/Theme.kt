@@ -132,6 +132,7 @@ val MindForgeShapes = Shapes(
 @Composable
 fun MindForgeTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
+    textScale: Float = 1.0f,
     content: @Composable () -> Unit,
 ) {
     val useDark = when (themeMode) {
@@ -141,6 +142,21 @@ fun MindForgeTheme(
     }
     val colorScheme = if (useDark) DarkColorScheme else LightColorScheme
     val extendedColors = if (useDark) DarkExtendedColors else LightExtendedColors
+    val scaledTypography = if (textScale == 1.0f) MindForgeTypography else MindForgeTypography.copy(
+        displayLarge = MindForgeTypography.displayLarge.copy(fontSize = MindForgeTypography.displayLarge.fontSize * textScale),
+        displaySmall = MindForgeTypography.displaySmall.copy(fontSize = MindForgeTypography.displaySmall.fontSize * textScale),
+        headlineMedium = MindForgeTypography.headlineMedium.copy(fontSize = MindForgeTypography.headlineMedium.fontSize * textScale),
+        headlineSmall = MindForgeTypography.headlineSmall.copy(fontSize = MindForgeTypography.headlineSmall.fontSize * textScale),
+        titleLarge = MindForgeTypography.titleLarge.copy(fontSize = MindForgeTypography.titleLarge.fontSize * textScale),
+        titleMedium = MindForgeTypography.titleMedium.copy(fontSize = MindForgeTypography.titleMedium.fontSize * textScale),
+        titleSmall = MindForgeTypography.titleSmall.copy(fontSize = MindForgeTypography.titleSmall.fontSize * textScale),
+        bodyLarge = MindForgeTypography.bodyLarge.copy(fontSize = MindForgeTypography.bodyLarge.fontSize * textScale),
+        bodyMedium = MindForgeTypography.bodyMedium.copy(fontSize = MindForgeTypography.bodyMedium.fontSize * textScale),
+        bodySmall = MindForgeTypography.bodySmall.copy(fontSize = MindForgeTypography.bodySmall.fontSize * textScale),
+        labelLarge = MindForgeTypography.labelLarge.copy(fontSize = MindForgeTypography.labelLarge.fontSize * textScale),
+        labelMedium = MindForgeTypography.labelMedium.copy(fontSize = MindForgeTypography.labelMedium.fontSize * textScale),
+        labelSmall = MindForgeTypography.labelSmall.copy(fontSize = MindForgeTypography.labelSmall.fontSize * textScale),
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -155,7 +171,7 @@ fun MindForgeTheme(
     CompositionLocalProvider(LocalMindForgeColors provides extendedColors) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = MindForgeTypography,
+            typography = scaledTypography,
             shapes = MindForgeShapes,
             content = content,
         )

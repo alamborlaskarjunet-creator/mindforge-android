@@ -15,21 +15,47 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+/**
+ * Safely checks whether FirebaseApp is initialized and attempts initialization if needed.
+ * Returns null instead of throwing IllegalStateException if google-services config is missing.
+ */
+fun ensureFirebaseApp(context: Context): FirebaseApp? {
+    val existing = FirebaseApp.getApps(context)
+    if (existing.isNotEmpty()) {
+        return existing.first()
+    }
+    return try {
+        FirebaseApp.initializeApp(context)
+    } catch (e: Exception) {
+        Log.e(TAG, "Unable to initialize FirebaseApp. Verify app/google-services.json.", e)
+        null
+    }
+}
+
+fun isFirebaseInitialized(context: Context): Boolean = ensureFirebaseApp(context) != null
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        // 1. Guarantee FirebaseApp exists before touching App Check or persistenceKey.
+        val app = ensureFirebaseApp(context)
+        if (app == null) {
+            Log.e(
+                TAG,
+                "Default FirebaseApp is not initialized. Ensure app/google-services.json matches " +
+                    "applicationId (${context.packageName}) and the Google Services plugin is active."
+            )
+            return
         }
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
+                val persistenceKey = app.persistenceKey
                 val prefs = context.getSharedPreferences(
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
-                // Must use synchronous commit() so secret is persisted before provider initializes.
+                // Synchronous commit() avoids race conditions with DebugAppCheckProviderFactory.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
@@ -38,7 +64,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.w(TAG, "No debug token found in Intent extra.")
             }
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
@@ -51,7 +77,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             if (resId != 0) {
                 val siteKey = context.getString(resId)
                 if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")

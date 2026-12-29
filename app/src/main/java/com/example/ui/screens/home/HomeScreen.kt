@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,14 +22,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +76,8 @@ import java.util.Calendar
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
+    isOnline: Boolean,
+    onOpenSearch: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenMaterial: (Long) -> Unit,
     onOpenTutor: () -> Unit,
@@ -99,9 +104,9 @@ fun HomeScreen(
             .fillMaxSize()
             .testTag("home_screen"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Brand Header & Greeting
+        // Aevyra Brand Header + Search Button
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -111,11 +116,12 @@ fun HomeScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    MindForgeLogoBadge(size = 42.dp)
+                    MindForgeLogoBadge(size = 44.dp)
                     Column {
                         Text(
-                            text = "MindForge",
+                            text = "Aevyra",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -123,38 +129,84 @@ fun HomeScreen(
                             text = "$greeting, ${state.learnerName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                if (state.streakDays > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(99.dp),
-                        color = MindForgeTokens.colors.warningContainer,
-                        border = BorderStroke(1.dp, MindForgeTokens.colors.warning.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (state.streakDays > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = MindForgeTokens.colors.warningContainer,
+                            border = BorderStroke(1.dp, MindForgeTokens.colors.warning.copy(alpha = 0.45f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocalFireDepartment,
-                                contentDescription = "Streak",
-                                tint = MindForgeTokens.colors.warning,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "${state.streakDays}d",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MindForgeTokens.colors.warning,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocalFireDepartment,
+                                    contentDescription = "Streak",
+                                    tint = MindForgeTokens.colors.warning,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "${state.streakDays}d",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MindForgeTokens.colors.warning,
+                                )
+                            }
                         }
+                    }
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier.testTag("open_global_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search Aevyra",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                        )
                     }
                 }
             }
         }
 
-        // Daily Learning Progress Hero Card with Bespoke Neural Banner
+        if (!isOnline) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MindForgeTokens.colors.warningContainer,
+                    border = BorderStroke(1.dp, MindForgeTokens.colors.warning.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.CloudOff,
+                            contentDescription = "Offline",
+                            tint = MindForgeTokens.colors.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Offline mode — saved materials, notes, maps & quizzes remain accessible.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MindForgeTokens.colors.warning,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Daily Learning Progress Hero Card
         item {
             val previewPainter = if (LocalInspectionMode.current) {
                 painterResource(R.drawable.img_hero_neural)
@@ -169,12 +221,11 @@ fun HomeScreen(
             ) {
                 AsyncImage(
                     model = R.drawable.img_hero_neural,
-                    contentDescription = "MindForge daily learning banner",
+                    contentDescription = "Aevyra daily learning banner",
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize(),
+                    modifier = Modifier.matchParentSize(),
                 )
                 Box(
                     modifier = Modifier
@@ -182,9 +233,9 @@ fun HomeScreen(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    Color(0xE6070B19),
-                                    Color(0xB3070B19),
-                                    Color(0x40070B19),
+                                    Color(0xE8061326),
+                                    Color(0xB8061326),
+                                    Color(0x40061326),
                                 )
                             )
                         )
@@ -201,9 +252,11 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "DAILY LEARNING",
+                            text = "UNDERSTAND MORE. ACHIEVE FURTHER.",
                             style = MaterialTheme.typography.labelSmall,
                             color = CyanSpark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${state.minutesToday} / ${state.dailyGoalMinutes} min",
@@ -212,12 +265,12 @@ fun HomeScreen(
                         )
                         Text(
                             text = if (state.minutesToday >= state.dailyGoalMinutes) {
-                                "Daily goal reached. Keep exploring!"
+                                "Daily goal reached — keep building momentum."
                             } else {
                                 "${(state.dailyGoalMinutes - state.minutesToday).coerceAtLeast(0)} min left to hit today's goal"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = Color.White.copy(alpha = 0.82f),
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -251,7 +304,7 @@ fun HomeScreen(
                     )
                     QuickActionCard(
                         title = "ForgeNotes",
-                        subtitle = "Import PDF or text",
+                        subtitle = "Import PDF & edit",
                         icon = Icons.Rounded.MenuBook,
                         accent = CyanSpark,
                         modifier = Modifier.weight(1f).testTag("quick_forgenotes"),
@@ -264,7 +317,7 @@ fun HomeScreen(
                 ) {
                     QuickActionCard(
                         title = "ForgeQuiz",
-                        subtitle = "Practice & feedback",
+                        subtitle = "Practice & review",
                         icon = Icons.Rounded.Quiz,
                         accent = NeuralViolet,
                         modifier = Modifier.weight(1f).testTag("quick_forgequiz"),
@@ -305,7 +358,15 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            SubjectTag(label = mat.subject)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SubjectTag(label = mat.subject)
+                                if (mat.folder.isNotBlank()) {
+                                    SubjectTag(label = mat.folder, accent = NeuralViolet)
+                                }
+                            }
                             Text(
                                 text = mat.title,
                                 style = MaterialTheme.typography.titleMedium,
@@ -337,7 +398,7 @@ fun HomeScreen(
             }
         }
 
-        // Real Learning Statistics (zero fabricated metrics)
+        // Learning Statistics
         item {
             SectionHeader(
                 title = "Learning Stats",
@@ -385,8 +446,8 @@ fun HomeScreen(
         if (state.recentMaterials.isEmpty()) {
             item {
                 EmptyStatePanel(
-                    title = "Start your study library",
-                    subtitle = "Import a PDF, load a text file, or paste lecture notes to unlock grounded summaries, quizzes, and concept maps.",
+                    title = "Start your Aevyra library",
+                    subtitle = "Import a PDF, load a text file, or paste lecture notes to unlock grounded summaries, Q&A cards, quizzes, and concept maps.",
                     illustrationRes = R.drawable.img_empty_library,
                     actionLabel = "Open ForgeNotes",
                     onAction = onOpenLibrary,
@@ -488,13 +549,23 @@ private fun RecentMaterialRow(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = material.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (material.isPinned) {
+                        Icon(
+                            Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = CyanSpark,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = material.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = "${material.subject} • ${material.sourceType}",
                     style = MaterialTheme.typography.bodySmall,

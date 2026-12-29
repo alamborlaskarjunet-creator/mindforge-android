@@ -6,6 +6,7 @@ import com.example.data.ai.GeneratedConceptMapDraft
 import com.example.data.local.ConceptEdge
 import com.example.data.local.ConceptNode
 import com.example.data.local.ExplanationLevel
+import com.example.data.local.FolderEntity
 import com.example.data.local.GeneratedNote
 import com.example.data.local.KnowledgeMap
 import com.example.data.local.LearningSession
@@ -16,12 +17,24 @@ import com.example.data.local.Quiz
 import com.example.data.local.QuizAttempt
 import com.example.data.local.QuizDifficulty
 import com.example.data.local.QuizQuestion
+import com.example.data.local.SearchHistoryEntry
 import com.example.data.local.StudyMaterial
 import com.example.data.local.TutorMessage
 import com.example.data.pdf.DocumentImporter
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class GlobalSearchResults(
+    val query: String = "",
+    val materials: List<StudyMaterial> = emptyList(),
+    val notes: List<GeneratedNote> = emptyList(),
+    val attempts: List<QuizAttempt> = emptyList(),
+    val tutorMessages: List<TutorMessage> = emptyList(),
+) {
+    val totalCount: Int
+        get() = materials.size + notes.size + attempts.size + tutorMessages.size
+}
 
 class MindForgeRepository(
     private val db: MindForgeDatabase,
@@ -34,28 +47,31 @@ class MindForgeRepository(
     private val sessionDao = db.learningSessionDao()
     private val mapDao = db.knowledgeMapDao()
     private val tutorDao = db.tutorMessageDao()
+    private val searchHistoryDao = db.searchHistoryDao()
+    private val folderDao = db.folderDao()
 
-    // Reactive streams
     val allMaterials: Flow<List<StudyMaterial>> = materialDao.observeAll()
     val recentMaterials: Flow<List<StudyMaterial>> = materialDao.observeRecent(4)
     val totalMaterialsCount: Flow<Int> = materialDao.observeCount()
     val completedMaterialsCount: Flow<Int> = materialDao.observeCompletedCount()
     val totalNotesCount: Flow<Int> = noteDao.observeCount()
+    val allNotes: Flow<List<GeneratedNote>> = noteDao.observeAll()
     val allQuizzes: Flow<List<Quiz>> = quizDao.observeAllQuizzes()
     val allAttempts: Flow<List<QuizAttempt>> = quizDao.observeAllAttempts()
     val allSessions: Flow<List<LearningSession>> = sessionDao.observeAll()
     val allKnowledgeMaps: Flow<List<KnowledgeMap>> = mapDao.observeAll()
     val tutorHistory: Flow<List<TutorMessage>> = tutorDao.observeAll()
+    val searchHistory: Flow<List<SearchHistoryEntry>> = searchHistoryDao.observeRecent()
+    val folders: Flow<List<FolderEntity>> = folderDao.observeAll()
 
     fun observeMaterial(id: Long): Flow<StudyMaterial?> = materialDao.observeById(id)
     fun observeNotesForMaterial(materialId: Long): Flow<List<GeneratedNote>> = noteDao.observeForMaterial(materialId)
     fun observeKnowledgeMap(id: Long): Flow<KnowledgeMap?> = mapDao.observeById(id)
 
     suspend fun getMaterial(id: Long): StudyMaterial? = materialDao.getById(id)
+    suspend fun getNote(id: Long): GeneratedNote? = noteDao.getById(id)
 
-    suspend fun touchMaterialOpened(id: Long) {
-        materialDao.touchLastOpened(id)
-    }
+    suspend fun touchMaterialOpened(id: Long) = materialDao.touchLastOpened(id)
 
     suspend fun setMaterialCompleted(id: Long, completed: Boolean, subject: String, title: String) {
         materialDao.setCompleted(id, completed)
@@ -64,8 +80,29 @@ class MindForgeRepository(
         }
     }
 
-    suspend fun addTextMaterial(title: String, subject: String, content: String): Long {
+    suspend fun renameMaterial(id: Long, title: String) {
+        val cleaned = title.trim().take(100)
+        if (cleaned.isNotEmpty()) materialDao.rename(id, cleaned)
+    }
+
+    suspend fun setMaterialPinned(id: Long, pinned: Boolean) = materialDao.setPinned(id, pinned)
+    suspend fun setMaterialFavorite(id: Long, favorite: Boolean) = materialDao.setFavorite(id, favorite)
+
+    suspend fun updateMaterialOrganization(id: Long, folder: String, tags: String) {
+        val f = folder.trim().take(40)
+        if (f.isNotEmpty()) folderDao.insert(FolderEntity(f))
+        materialDao.updateOrganization(id, f, tags.trim().take(160))
+    }
+
+    suspend fun createFolder(name: String) {
+        val cleaned = name.trim().take(40)
+        if (cleaned.isNotEmpty()) folderDao.insert(FolderEntity(cleaned))
+    }
+
+    suspend fun addTextMaterial(title: String, subject: String, content: String, folder: String = "", tags: String = ""): Long {
         val cleaned = content.trim()
+        val f = folder.trim().take(40)
+        if (f.isNotEmpty()) folderDao.insert(FolderEntity(f))
         val id = materialDao.insert(
             StudyMaterial(
                 title = title.trim().ifBlank { "Untitled Study Note" },
@@ -74,6 +111,8 @@ class MindForgeRepository(
                 textContent = cleaned,
                 characterCount = cleaned.length,
                 pageCount = 1,
+                folder = f,
+                tags = tags.trim().take(160),
             )
         )
         recordSession("NOTES", subject, "Added: ${title.trim().take(40)}", 3)
@@ -109,20 +148,38 @@ class MindForgeRepository(
         title: String,
         content: String,
         subject: String,
+        sourceGrounded: Boolean = true,
+        folder: String = "",
+        tags: String = "",
     ): Long {
+        val now = System.currentTimeMillis()
+        val f = folder.trim().take(40)
+        if (f.isNotEmpty()) folderDao.insert(FolderEntity(f))
         val noteId = noteDao.insert(
             GeneratedNote(
                 materialId = materialId,
                 category = category.name,
                 title = title,
                 content = content,
-                sourceGrounded = true,
+                sourceGrounded = sourceGrounded,
+                createdAt = now,
+                updatedAt = now,
+                folder = f,
+                tags = tags.trim().take(160),
             )
         )
         recordSession("NOTES", subject, "${category.label}: ${title.take(32)}", 5)
         return noteId
     }
 
+    suspend fun updateNote(note: GeneratedNote) {
+        val f = note.folder.trim().take(40)
+        if (f.isNotEmpty()) folderDao.insert(FolderEntity(f))
+        noteDao.update(note.copy(folder = f, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun setNotePinned(id: Long, pinned: Boolean) = noteDao.setPinned(id, pinned)
+    suspend fun setNoteFavorite(id: Long, favorite: Boolean) = noteDao.setFavorite(id, favorite)
     suspend fun deleteNote(noteId: Long) = noteDao.deleteById(noteId)
 
     suspend fun streamNoteFromAi(material: StudyMaterial, category: NoteCategory): Flow<String> {
@@ -135,16 +192,16 @@ class MindForgeRepository(
         content: String,
         subject: String,
         level: ExplanationLevel,
-    ) {
-        tutorDao.insert(
-            TutorMessage(
-                role = role,
-                content = content,
-                subject = subject,
-                level = level.name,
-            )
+    ): Long = tutorDao.insert(
+        TutorMessage(
+            role = role,
+            content = content,
+            subject = subject,
+            level = level.name,
         )
-    }
+    )
+
+    suspend fun deleteTutorMessage(id: Long) = tutorDao.deleteById(id)
 
     fun streamTutorReply(
         history: List<TutorMessage>,
@@ -170,6 +227,28 @@ class MindForgeRepository(
             )
         )
     }
+
+    // Global Search
+    suspend fun globalSearch(rawQuery: String): GlobalSearchResults {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return GlobalSearchResults()
+        return GlobalSearchResults(
+            query = q,
+            materials = materialDao.search(q),
+            notes = noteDao.search(q),
+            attempts = quizDao.searchAttempts(q),
+            tutorMessages = tutorDao.search(q),
+        )
+    }
+
+    suspend fun recordSearch(query: String) {
+        val cleaned = query.trim().take(80)
+        if (cleaned.length >= 2) {
+            searchHistoryDao.upsert(SearchHistoryEntry(cleaned, System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun clearSearchHistory() = searchHistoryDao.clear()
 
     // Quiz operations
     suspend fun generateAndSaveQuiz(
@@ -316,6 +395,8 @@ class MindForgeRepository(
         materialDao.deleteAll()
         sessionDao.deleteAll()
         tutorDao.clearHistory()
+        searchHistoryDao.clear()
+        folderDao.deleteAll()
     }
 }
 

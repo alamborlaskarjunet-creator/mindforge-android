@@ -1,6 +1,6 @@
 {
-  "name": "MindForge",
-  "description": "AI-powered learning platform with ForgeNotes, AI Tutor, ForgeQuiz, KnowledgeMap, and Progress Intelligence.",
+  "name": "Aevyra",
+  "description": "Aevyra — Understand More. Achieve Further. AI-powered learning platform with ForgeNotes, AI Tutor, ForgeQuiz, KnowledgeMap, Global Search, Note Editor, PDF Export, and Progress Intelligence.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

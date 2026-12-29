@@ -21,13 +21,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,12 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MindForgeSubjects
+import com.example.data.export.DocumentExporter
 import com.example.data.local.QuizDifficulty
 import com.example.data.repository.decodeStringList
 import com.example.ui.components.EmptyStatePanel
@@ -82,12 +87,17 @@ import java.util.Locale
 fun ForgeQuizScreen(
     viewModel: QuizViewModel,
     initialMaterialId: Long? = null,
+    initialPhase: QuizPhase = QuizPhase.SETUP,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(initialMaterialId) {
+    val context = LocalContext.current
+
+    LaunchedEffect(initialMaterialId, initialPhase) {
         if (initialMaterialId != null && initialMaterialId > 0L) {
             viewModel.selectMaterialById(initialMaterialId)
+        } else if (initialPhase == QuizPhase.HISTORY) {
+            viewModel.setPhase(QuizPhase.HISTORY)
         }
     }
 
@@ -356,6 +366,7 @@ fun ForgeQuizScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "Question ${active.currentIndex + 1} of ${active.questions.size}",
@@ -376,18 +387,41 @@ fun ForgeQuizScreen(
 
                     item {
                         MindForgeCard(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = question.questionText,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = question.questionText,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val formatted = buildString {
+                                            appendLine(question.questionText)
+                                            options.forEachIndexed { i, opt -> appendLine("${'A' + i}. $opt") }
+                                        }
+                                        DocumentExporter.copyToClipboard(context, "Quiz Question", formatted)
+                                    },
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy question",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 
                     items(options.indices.toList()) { idx ->
                         val isSelected = active.selectedOption == idx
                         val isCorrect = idx == question.correctIndex
-                        // CRITICAL: Only reveal correct/incorrect colors AFTER submission!
+                        // Only reveal correct/incorrect colors AFTER submission!
                         val borderColor = when {
                             !active.isSubmitted && isSelected -> ElectricBlue
                             active.isSubmitted && isCorrect -> MindForgeTokens.colors.success
@@ -459,12 +493,29 @@ fun ForgeQuizScreen(
                                     MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
                                 },
                             ) {
-                                Text(
-                                    text = if (wasRight) "Correct!" else "Not quite — Explanation",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (wasRight) MindForgeTokens.colors.success else MaterialTheme.colorScheme.onErrorContainer,
-                                )
-                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (wasRight) "Correct!" else "Not quite — Explanation",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (wasRight) MindForgeTokens.colors.success else MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            DocumentExporter.copyToClipboard(context, "Quiz Explanation", question.explanation)
+                                        },
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.ContentCopy,
+                                            contentDescription = "Copy explanation",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = question.explanation,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -503,14 +554,30 @@ fun ForgeQuizScreen(
                 val active = state.active ?: return
                 val total = active.questions.size
                 val percent = if (total > 0) (active.correctCount * 100) / total else 0
+                val incorrectItems = remember(active) {
+                    active.questions.mapIndexedNotNull { idx, q ->
+                        val chosen = active.userAnswers[idx]
+                        if (chosen != null && chosen != q.correctIndex) Triple(idx, q, chosen) else null
+                    }
+                }
+                val shareSummary = remember(active) {
+                    buildString {
+                        appendLine("Quiz: ${active.quiz.title} (${active.quiz.subject} • ${active.quiz.difficulty})")
+                        appendLine("Score: ${active.correctCount}/$total ($percent%)")
+                        if (active.weakTopics.isNotEmpty()) {
+                            appendLine("Topics to revise: ${active.weakTopics.distinct().joinToString(", ")}")
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     item {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(24.dp))
@@ -562,6 +629,32 @@ fun ForgeQuizScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
+                                onClick = { DocumentExporter.shareText(context, "Aevyra Quiz Result", shareSummary) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Share")
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::retakeActiveQuiz,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("retry_quiz_button"),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Retry Quiz")
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
                                 onClick = { viewModel.setPhase(QuizPhase.HISTORY) },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f).height(48.dp),
@@ -577,6 +670,43 @@ fun ForgeQuizScreen(
                             }
                         }
                     }
+
+                    if (incorrectItems.isNotEmpty()) {
+                        item {
+                            SectionHeader(title = "Review Incorrect Answers (${incorrectItems.size})")
+                        }
+                        items(incorrectItems, key = { it.second.id }) { (idx, q, chosenIdx) ->
+                            val opts = remember(q.id) { decodeStringList(q.optionsJson) }
+                            val chosenText = opts.getOrElse(chosenIdx) { "Option ${chosenIdx + 1}" }
+                            val correctText = opts.getOrElse(q.correctIndex) { "Option ${q.correctIndex + 1}" }
+                            MindForgeCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                            ) {
+                                SubjectTag(label = "Q${idx + 1} • ${q.topicTag}", accent = MaterialTheme.colorScheme.error)
+                                Spacer(Modifier.height(6.dp))
+                                Text(q.questionText, style = MaterialTheme.typography.titleSmall)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Your answer: $chosenText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Text(
+                                    text = "Correct answer: $correctText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MindForgeTokens.colors.success,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = q.explanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
 

@@ -67,7 +67,7 @@ fun MindForgeLogoBadge(
     size: Dp = 36.dp,
 ) {
     val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.ic_mindforge_glyph)
+        painterResource(R.drawable.ic_aevyra_glyph)
     } else {
         null
     }
@@ -75,12 +75,12 @@ fun MindForgeLogoBadge(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF061125)),
+            .background(Color(0xFF061326)),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
-            model = R.drawable.ic_mindforge_glyph,
-            contentDescription = "MindForge logo",
+            model = R.drawable.ic_aevyra_glyph,
+            contentDescription = "Aevyra logo",
             placeholder = previewPainter,
             error = previewPainter,
             contentScale = ContentScale.Crop,

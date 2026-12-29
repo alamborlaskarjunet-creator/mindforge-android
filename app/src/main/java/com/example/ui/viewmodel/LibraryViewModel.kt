@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.friendlyAiError
+import com.example.data.local.FolderEntity
 import com.example.data.local.GeneratedNote
 import com.example.data.local.NoteCategory
 import com.example.data.local.StudyMaterial
@@ -36,6 +37,12 @@ class LibraryViewModel(
 ) : ViewModel() {
 
     val allMaterials: StateFlow<List<StudyMaterial>> = repository.allMaterials.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val folders: StateFlow<List<FolderEntity>> = repository.folders.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList(),
@@ -75,13 +82,20 @@ class LibraryViewModel(
         }
     }
 
-    fun addManualText(title: String, subject: String, content: String, onCreated: (Long) -> Unit) {
+    fun addManualText(
+        title: String,
+        subject: String,
+        content: String,
+        folder: String = "",
+        tags: String = "",
+        onCreated: (Long) -> Unit,
+    ) {
         if (content.isBlank()) {
             _importMessage.value = "Please enter some study text before saving."
             return
         }
         viewModelScope.launch {
-            val id = repository.addTextMaterial(title, subject, content)
+            val id = repository.addTextMaterial(title, subject, content, folder, tags)
             _importMessage.value = "Study material saved locally."
             onCreated(id)
         }
@@ -109,6 +123,26 @@ class LibraryViewModel(
 
     fun clearImportMessage() {
         _importMessage.value = null
+    }
+
+    fun renameMaterial(id: Long, newTitle: String) {
+        viewModelScope.launch { repository.renameMaterial(id, newTitle) }
+    }
+
+    fun togglePinned(material: StudyMaterial) {
+        viewModelScope.launch { repository.setMaterialPinned(material.id, !material.isPinned) }
+    }
+
+    fun toggleFavorite(material: StudyMaterial) {
+        viewModelScope.launch { repository.setMaterialFavorite(material.id, !material.isFavorite) }
+    }
+
+    fun updateOrganization(id: Long, folder: String, tags: String) {
+        viewModelScope.launch { repository.updateMaterialOrganization(id, folder, tags) }
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch { repository.createFolder(name) }
     }
 
     fun toggleMaterialCompleted(material: StudyMaterial) {
@@ -166,6 +200,8 @@ class LibraryViewModel(
                         title = "${material.title} — ${category.label}",
                         content = finalText,
                         subject = material.subject,
+                        folder = material.folder,
+                        tags = material.tags,
                     )
                     _noteGenState.update {
                         it.copy(
@@ -197,6 +233,38 @@ class LibraryViewModel(
         generationJob?.cancel()
         generationJob = null
         _noteGenState.update { it.copy(isGenerating = false, streamingText = "") }
+    }
+
+    fun saveCustomNote(material: StudyMaterial, title: String, content: String, folder: String, tags: String) {
+        if (content.isBlank()) return
+        viewModelScope.launch {
+            repository.saveGeneratedNote(
+                materialId = material.id,
+                category = NoteCategory.DETAILED,
+                title = title.trim().ifBlank { "${material.title} — Note" },
+                content = content.trim(),
+                subject = material.subject,
+                sourceGrounded = false,
+                folder = folder,
+                tags = tags,
+            )
+            _noteGenState.update { it.copy(savedBanner = "Note saved locally.") }
+        }
+    }
+
+    fun updateNote(note: GeneratedNote) {
+        viewModelScope.launch {
+            repository.updateNote(note)
+            _noteGenState.update { it.copy(savedBanner = "Note updated.") }
+        }
+    }
+
+    fun toggleNotePinned(note: GeneratedNote) {
+        viewModelScope.launch { repository.setNotePinned(note.id, !note.isPinned) }
+    }
+
+    fun toggleNoteFavorite(note: GeneratedNote) {
+        viewModelScope.launch { repository.setNoteFavorite(note.id, !note.isFavorite) }
     }
 
     fun deleteNote(noteId: Long) {

@@ -15,6 +15,8 @@ enum class NoteCategory(val label: String) {
     DEFINITIONS("Definitions"),
     FORMULAS("Formulas"),
     KEY_POINTS("Key Points"),
+    REVISION_NOTES("Revision"),
+    QA_CARDS("Q&A Cards"),
 }
 
 enum class ExplanationLevel(val label: String, val guidance: String) {
@@ -34,12 +36,18 @@ enum class QuestionType(val label: String) {
     TRUE_FALSE("True / False"),
 }
 
+enum class SortOrder(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    ALPHABETICAL("A–Z"),
+}
+
 @Entity(tableName = "study_materials")
 data class StudyMaterial(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
     val subject: String,
-    val sourceType: String, // MaterialSourceType name
+    val sourceType: String,
     val textContent: String,
     val localFilePath: String? = null,
     val fileMimeType: String? = null,
@@ -48,6 +56,11 @@ data class StudyMaterial(
     val isCompleted: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val lastOpenedAt: Long = System.currentTimeMillis(),
+    // v2 columns
+    val isPinned: Boolean = false,
+    val isFavorite: Boolean = false,
+    val folder: String = "",
+    val tags: String = "",
 )
 
 @Entity(
@@ -65,11 +78,17 @@ data class StudyMaterial(
 data class GeneratedNote(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val materialId: Long,
-    val category: String, // NoteCategory name
+    val category: String,
     val title: String,
     val content: String,
     val sourceGrounded: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
+    // v2 columns
+    val isPinned: Boolean = false,
+    val isFavorite: Boolean = false,
+    val folder: String = "",
+    val tags: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(
@@ -89,7 +108,7 @@ data class Quiz(
     val materialId: Long?,
     val title: String,
     val subject: String,
-    val difficulty: String, // QuizDifficulty name
+    val difficulty: String,
     val questionCount: Int,
     val createdAt: Long = System.currentTimeMillis(),
 )
@@ -111,8 +130,8 @@ data class QuizQuestion(
     val quizId: Long,
     val orderIndex: Int,
     val questionText: String,
-    val type: String, // QuestionType name
-    val optionsJson: String, // JSON array of strings
+    val type: String,
+    val optionsJson: String,
     val correctIndex: Int,
     val explanation: String,
     val topicTag: String,
@@ -139,14 +158,14 @@ data class QuizAttempt(
     val correctCount: Int,
     val totalCount: Int,
     val scorePercent: Int,
-    val weakTopicsJson: String, // JSON array of topic strings answered incorrectly
+    val weakTopicsJson: String,
     val completedAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(tableName = "learning_sessions")
 data class LearningSession(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val activityType: String, // "NOTES", "TUTOR", "QUIZ", "MAP", "READING"
+    val activityType: String,
     val subject: String,
     val title: String,
     val durationMinutes: Int,
@@ -170,8 +189,8 @@ data class KnowledgeMap(
     val materialId: Long?,
     val title: String,
     val subject: String,
-    val nodesJson: String, // JSON array of ConceptNode
-    val edgesJson: String, // JSON array of ConceptEdge
+    val nodesJson: String,
+    val edgesJson: String,
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
 )
@@ -179,21 +198,32 @@ data class KnowledgeMap(
 @Entity(tableName = "tutor_messages")
 data class TutorMessage(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val role: String, // "user" or "model"
+    val role: String,
     val content: String,
     val subject: String,
     val level: String,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-// Domain models serialized in KnowledgeMap JSON columns
+@Entity(tableName = "search_history")
+data class SearchHistoryEntry(
+    @PrimaryKey val query: String,
+    val searchedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "folders")
+data class FolderEntity(
+    @PrimaryKey val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class ConceptNode(
     val id: String,
     val label: String,
     val summary: String,
     val x: Float,
     val y: Float,
-    val colorGroup: Int = 0, // 0=Blue, 1=Violet, 2=Cyan, 3=Mint
+    val colorGroup: Int = 0,
 )
 
 data class ConceptEdge(

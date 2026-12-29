@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 data class HomeUiState(
-    val learnerName: String = "Scholar",
+    val learnerName: String = "Learner",
     val dailyGoalMinutes: Int = 45,
     val minutesToday: Int = 0,
     val totalSessions: Int = 0,
@@ -187,6 +187,18 @@ class SettingsViewModel(
 
     fun setDefaultSubject(subject: String) {
         viewModelScope.launch { preferencesStore.setDefaultSubject(subject) }
+    }
+
+    fun setTextScale(scale: Float) {
+        viewModelScope.launch { preferencesStore.setTextScale(scale) }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setHapticsEnabled(enabled) }
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setRemindersEnabled(enabled) }
     }
 
     fun wipeAllData(onComplete: () -> Unit) {

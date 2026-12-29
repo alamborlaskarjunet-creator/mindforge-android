@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,89 +24,109 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 /**
- * Lightweight, budget-device-friendly renderer for academic Markdown emitted by Gemini:
- * headings (##), bullet lists (- or *), bold (**term**), and inline formulas/code (`E = mc^2`).
+ * Lightweight, selectable academic Markdown renderer for ForgeNotes and AI Tutor responses.
+ * Supports native Android text selection (long-press, Select All, Copy).
  */
 @Composable
 fun FormattedStudyText(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    selectable: Boolean = true,
 ) {
-    val lines = remember(markdown) { markdown.lines() }
-    val codeBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    val accent = MaterialTheme.colorScheme.primary
+    val content: @Composable () -> Unit = {
+        val lines = remember(markdown) { markdown.lines() }
+        val codeBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        val accent = MaterialTheme.colorScheme.primary
+        val aiNoteBg = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
+        val aiNoteColor = MaterialTheme.colorScheme.secondary
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        lines.forEach { rawLine ->
-            val line = rawLine.trimEnd()
-            when {
-                line.isBlank() -> Unit
-                line.startsWith("### ") -> Text(
-                    text = parseInlineStyles(line.removePrefix("### "), accent, codeBg),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                line.startsWith("## ") -> Text(
-                    text = parseInlineStyles(line.removePrefix("## "), accent, codeBg),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                line.startsWith("# ") -> Text(
-                    text = parseInlineStyles(line.removePrefix("# "), accent, codeBg),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                line.startsWith("```") -> Unit
-                line.trimStart().startsWith("- ") || line.trimStart().startsWith("* ") -> {
-                    val content = line.trimStart().drop(2)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                            color = accent,
-                        )
-                        Text(
-                            text = parseInlineStyles(content, accent, codeBg),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = textColor,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                line.startsWith("`") && line.endsWith("`") && line.length > 2 -> {
-                    Text(
-                        text = line.removeSurrounding("`"),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 13.sp,
-                        ),
-                        color = accent,
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            lines.forEach { rawLine ->
+                val line = rawLine.trimEnd()
+                when {
+                    line.isBlank() -> Unit
+                    line.startsWith("### ") -> Text(
+                        text = parseInlineStyles(line.removePrefix("### "), accent, codeBg),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    line.startsWith("## ") -> Text(
+                        text = parseInlineStyles(line.removePrefix("## "), accent, codeBg),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    line.startsWith("# ") -> Text(
+                        text = parseInlineStyles(line.removePrefix("# "), accent, codeBg),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    line.startsWith("```") -> Unit
+                    line.contains("[AI Note]") -> Text(
+                        text = parseInlineStyles(line, aiNoteColor, aiNoteBg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textColor,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(codeBg)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .background(aiNoteBg)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    line.trimStart().startsWith("- ") || line.trimStart().startsWith("* ") -> {
+                        val bulletBody = line.trimStart().drop(2)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                color = accent,
+                            )
+                            Text(
+                                text = parseInlineStyles(bulletBody, accent, codeBg),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = textColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    line.startsWith("`") && line.endsWith("`") && line.length > 2 -> {
+                        Text(
+                            text = line.removeSurrounding("`"),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.sp,
+                            ),
+                            color = accent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(codeBg)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                    else -> Text(
+                        text = parseInlineStyles(line, accent, codeBg),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor,
                     )
                 }
-                else -> Text(
-                    text = parseInlineStyles(line, accent, codeBg),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = textColor,
-                )
             }
         }
+    }
+    if (selectable) {
+        SelectionContainer { content() }
+    } else {
+        content()
     }
 }
 
@@ -152,4 +173,47 @@ private fun parseInlineStyles(text: String, accent: Color, codeBg: Color): Annot
             }
         }
     }
+}
+
+@Composable
+fun HighlightedText(
+    text: String,
+    query: String,
+    modifier: Modifier = Modifier,
+    highlightColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    maxLines: Int = 2,
+) {
+    val annotated = remember(text, query, highlightColor) {
+        if (query.isBlank()) {
+            AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                append(text)
+                val lowerText = text.lowercase()
+                val lowerQuery = query.trim().lowercase()
+                var start = 0
+                while (lowerQuery.isNotEmpty()) {
+                    val idx = lowerText.indexOf(lowerQuery, start)
+                    if (idx < 0) break
+                    addStyle(
+                        style = SpanStyle(
+                            background = highlightColor,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        start = idx,
+                        end = idx + lowerQuery.length,
+                    )
+                    start = idx + lowerQuery.length
+                }
+            }
+        }
+    }
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodySmall,
+        color = textColor,
+        maxLines = maxLines,
+        modifier = modifier,
+    )
 }
