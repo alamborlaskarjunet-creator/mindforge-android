@@ -6,13 +6,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import android.content.Intent
 import com.example.data.ai.AiStudyService
+import com.example.data.ai.AppCheckProviderInstaller
 import com.example.data.ai.GeneratedConceptMapDraft
 import com.example.data.ai.GeneratedQuizDraft
 import com.example.data.ai.buildValidChatHistory
+import com.example.data.ai.configureAppCheck
+import com.example.data.ai.debugAppCheckToken
 import com.example.data.ai.firebaseConfigDiagnostic
 import com.example.data.ai.friendlyAiError
 import com.example.data.ai.isTransientAiFailure
+import com.example.data.ai.resetAppCheckInstallStateForTest
 import com.example.data.ai.rootCauseSummary
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.FolderEntity
@@ -86,6 +91,39 @@ class ExampleRobolectricTest {
         assertTrue("FirebaseApp should initialize from google-services.json resources", app != null)
         assertEquals("gen-lang-client-0329765729", app?.options?.projectId)
         assertNull("Diagnostic should be null when Firebase is initialized", firebaseConfigDiagnostic(context))
+    }
+
+    @Test
+    fun `debug app check stores launch intent token synchronously and avoids double install`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        resetAppCheckInstallStateForTest()
+        val sampleToken = "test-runtime-uuid-${System.nanoTime()}"
+        val intent = Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", sampleToken)
+
+        configureAppCheck(context, intent)
+        assertEquals(sampleToken, debugAppCheckToken(context))
+
+        // Second call with a different token must not overwrite or reinstall
+        val secondIntent = Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "should-be-ignored")
+        configureAppCheck(context, secondIntent)
+        assertEquals(sampleToken, debugAppCheckToken(context))
+        assertEquals(sampleToken, AppCheckProviderInstaller.currentDebugToken(context))
+    }
+
+    @Test
+    fun `currentDebugToken generates and persists a UUID when prefs are empty`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(context)!!
+        val prefs = context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.${app.persistenceKey}",
+            Context.MODE_PRIVATE,
+        )
+        prefs.edit().clear().commit()
+
+        val first = AppCheckProviderInstaller.currentDebugToken(context)
+        val second = AppCheckProviderInstaller.currentDebugToken(context)
+        assertTrue(!first.isNullOrBlank())
+        assertEquals(first, second)
     }
 
     @Test

@@ -32,7 +32,9 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import android.widget.Toast
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Stop
@@ -42,6 +44,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,9 +72,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.MindForgeSubjects
 import com.example.R
+import com.example.data.ai.AppCheckProviderInstaller
 import com.example.data.export.DocumentExporter
+import kotlinx.coroutines.delay
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.TutorMessage
 import com.example.ui.components.ErrorBanner
@@ -106,8 +112,16 @@ fun AiTutorScreen(
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showClearDialog by remember { mutableStateOf(false) }
+    var debugTokenCopied by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    LaunchedEffect(debugTokenCopied) {
+        if (debugTokenCopied) {
+            delay(2500)
+            debugTokenCopied = false
+        }
+    }
 
     LaunchedEffect(messages.size, uiState.isResponding) {
         val totalItems = messages.size + if (uiState.isResponding) 1 else 0
@@ -266,6 +280,49 @@ fun AiTutorScreen(
                         selected = uiState.subject == subj,
                         onClick = { viewModel.setSubject(subj) },
                         label = { Text(subj, maxLines = 1) },
+                    )
+                }
+            }
+
+            if (BuildConfig.DEBUG) {
+                OutlinedButton(
+                    onClick = {
+                        val token = AppCheckProviderInstaller.currentDebugToken(context)
+                        if (token != null) {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("App Check Debug Token", token))
+                            debugTokenCopied = true
+                            Toast.makeText(
+                                context,
+                                "App Check debug token copied! Register it in Firebase Console → App Check → Manage debug tokens.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Firebase is not initialized yet. Check google-services.json and restart.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("tutor_copy_debug_token_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (debugTokenCopied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (debugTokenCopied) "Debug Token Copied" else "Copy App Check Debug Token",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

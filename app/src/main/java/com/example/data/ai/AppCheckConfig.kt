@@ -3,17 +3,29 @@ package com.example.data.ai
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
-import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "AppCheckInit"
-private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
-private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
-private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+sealed interface AppCheckStatus {
+    data object Initializing : AppCheckStatus
+    data class Ready(val provider: String) : AppCheckStatus
+    data class Failed(val provider: String, val reason: String) : AppCheckStatus
+}
+
+private val _appCheckStatus = MutableStateFlow<AppCheckStatus>(AppCheckStatus.Initializing)
+val appCheckStatus: StateFlow<AppCheckStatus> = _appCheckStatus.asStateFlow()
+
+internal fun updateAppCheckStatus(status: AppCheckStatus) {
+    _appCheckStatus.value = status
+}
+
+@Volatile
+private var installedAppName: String? = null
+private val installLock = Any()
 
 /**
  * Safely checks whether FirebaseApp is initialized and attempts initialization if needed.
@@ -56,57 +68,56 @@ fun firebaseConfigDiagnostic(context: Context): String? {
     }
 }
 
+/**
+ * Initializes the build-variant-specific Firebase App Check provider exactly once,
+ * immediately after Firebase initialization and before any Firebase AI Logic call.
+ *
+ * - Debug builds: DebugAppCheckProviderFactory (src/debug)
+ * - Release builds: PlayIntegrityAppCheckProviderFactory (src/release)
+ *
+ * Replay protection note: Firebase.ai defaults to standard cached App Check tokens
+ * (`useLimitedUseAppCheckTokens = false`). If replay protection is enabled for Firebase AI
+ * Logic in Firebase Console, pass `useLimitedUseAppCheckTokens = true` to `Firebase.ai(...)`.
+ */
 fun configureAppCheck(context: Context, intent: Intent?) {
-    try {
-        // 1. Guarantee FirebaseApp exists before touching App Check or persistenceKey.
-        val app = ensureFirebaseApp(context)
-        if (app == null) {
-            Log.e(TAG, firebaseConfigDiagnostic(context) ?: "Default FirebaseApp is not initialized.")
-            return
-        }
+    synchronized(installLock) {
+        try {
+            val appCtx = context.applicationContext
+            val app = ensureFirebaseApp(appCtx)
+            if (app == null) {
+                val diag = firebaseConfigDiagnostic(appCtx) ?: "Default FirebaseApp is not initialized."
+                Log.e(TAG, diag)
+                updateAppCheckStatus(AppCheckStatus.Failed(provider = "None", reason = diag))
+                return
+            }
 
-        if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
-            if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = app.persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
+            if (installedAppName == app.name) {
+                return
+            }
+
+            AppCheckProviderInstaller.install(app, appCtx, intent)
+            installedAppName = app.name
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize Firebase App Check", e)
+            updateAppCheckStatus(
+                AppCheckStatus.Failed(
+                    provider = "Unknown",
+                    reason = e.message ?: "Failed to initialize Firebase App Check",
                 )
-                // Synchronous commit() avoids race conditions with DebugAppCheckProviderFactory.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
-            } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
-            }
-
-            FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
             )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed for project ${app.options.projectId}.")
-        } else {
-            val resId = context.resources.getIdentifier(
-                RECAPTCHA_SITE_KEY_RES,
-                "string",
-                context.packageName
-            )
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } else {
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
-            }
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+/**
+ * Returns the runtime-generated App Check debug secret in debug builds only,
+ * or null in release builds or if no debug secret exists yet. Never hardcoded.
+ */
+fun debugAppCheckToken(context: Context): String? = AppCheckProviderInstaller.currentDebugToken(context)
+
+internal fun resetAppCheckInstallStateForTest() {
+    synchronized(installLock) {
+        installedAppName = null
+        _appCheckStatus.value = AppCheckStatus.Initializing
     }
 }
