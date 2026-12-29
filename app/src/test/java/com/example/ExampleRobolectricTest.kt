@@ -6,29 +6,61 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ai.AiStudyService
+import com.example.data.ai.GeneratedConceptMapDraft
+import com.example.data.ai.GeneratedQuizDraft
+import com.example.data.ai.buildValidChatHistory
+import com.example.data.ai.firebaseConfigDiagnostic
+import com.example.data.ai.friendlyAiError
+import com.example.data.ai.isTransientAiFailure
+import com.example.data.ai.rootCauseSummary
+import com.example.data.local.ExplanationLevel
 import com.example.data.local.FolderEntity
 import com.example.data.local.GeneratedNote
 import com.example.data.local.MindForgeDatabase
 import com.example.data.local.NoteCategory
+import com.example.data.local.PreferencesStore
 import com.example.data.local.Quiz
 import com.example.data.local.QuizAttempt
+import com.example.data.local.QuizDifficulty
 import com.example.data.local.QuizQuestion
 import com.example.data.local.SearchHistoryEntry
 import com.example.data.local.StudyMaterial
 import com.example.data.local.TutorMessage
+import com.example.data.pdf.DocumentImporter
 import com.example.data.repository.GlobalSearchResults
+import com.example.data.repository.MindForgeRepository
 import com.example.data.repository.decodeStringList
 import com.example.data.repository.encodeStringList
 import com.example.ui.viewmodel.ActiveQuizState
+import com.example.ui.viewmodel.TutorViewModel
+import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.type.TextPart
+import com.google.firebase.ai.type.UnknownException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
@@ -39,6 +71,175 @@ class ExampleRobolectricTest {
         assertEquals("Aevyra", context.getString(R.string.app_name))
         assertEquals("Understand More. Achieve Further.", context.getString(R.string.app_tagline))
         assertEquals("Learner", context.getString(R.string.default_learner_name))
+    }
+
+    @Test
+    fun `firebase initializes from generated google-services resources`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appIdRes = context.resources.getIdentifier("google_app_id", "string", context.packageName)
+        val projectIdRes = context.resources.getIdentifier("project_id", "string", context.packageName)
+        assertTrue("google_app_id resource should be generated", appIdRes != 0)
+        assertTrue("project_id resource should be generated", projectIdRes != 0)
+        assertEquals("gen-lang-client-0329765729", context.getString(projectIdRes))
+
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(context)
+        assertTrue("FirebaseApp should initialize from google-services.json resources", app != null)
+        assertEquals("gen-lang-client-0329765729", app?.options?.projectId)
+        assertNull("Diagnostic should be null when Firebase is initialized", firebaseConfigDiagnostic(context))
+    }
+
+    @Test
+    fun `friendlyAiError preserves exact firebase diagnostics and maps common errors`() {
+        val missingDiag = "Firebase config missing from this APK (google_app_id). Package is com.aistudio.mindforge.kxqtrm."
+        assertEquals(missingDiag, friendlyAiError(IllegalStateException(missingDiag)))
+        assertTrue(friendlyAiError(IllegalStateException("Default FirebaseApp is not initialized")).contains("com.aistudio.mindforge.kxqtrm"))
+        assertTrue(friendlyAiError(RuntimeException("App Check failed 403")).contains("403"))
+        assertTrue(friendlyAiError(RuntimeException("Unable to resolve host")).contains("internet"))
+        assertTrue(friendlyAiError(RuntimeException("Weird firebaseapp cache issue")).contains("Weird firebaseapp"))
+    }
+
+    private fun wrapUnknown(cause: Throwable): Exception {
+        val ctor = UnknownException::class.java.getDeclaredConstructor(String::class.java, Throwable::class.java)
+        ctor.isAccessible = true
+        return ctor.newInstance("Something unexpected happened.", cause)
+    }
+
+    @Test
+    fun `friendlyAiError and failover unwrap UnknownException root causes`() {
+        val offlineWrapped = wrapUnknown(UnknownHostException("generativelanguage.googleapis.com"))
+        assertTrue(friendlyAiError(offlineWrapped).contains("internet"))
+        assertFalse(isTransientAiFailure(offlineWrapped))
+
+        val timeoutWrapped = wrapUnknown(SocketTimeoutException("Read timed out"))
+        assertTrue(friendlyAiError(timeoutWrapped).contains("timed out"))
+        assertTrue(isTransientAiFailure(timeoutWrapped))
+
+        val appCheckWrapped = wrapUnknown(IllegalStateException("App attestation failed"))
+        assertTrue(friendlyAiError(appCheckWrapped).contains("403"))
+        assertTrue(friendlyAiError(appCheckWrapped).contains("App attestation failed"))
+        assertFalse(isTransientAiFailure(appCheckWrapped))
+
+        val detailWrapped = wrapUnknown(IllegalStateException("Unexpected token X"))
+        val detailMsg = friendlyAiError(detailWrapped)
+        assertTrue(detailMsg.contains("IllegalStateException"))
+        assertTrue(detailMsg.contains("Unexpected token X"))
+        assertTrue(rootCauseSummary(detailWrapped).contains("Unexpected token X"))
+        assertFalse(isTransientAiFailure(detailWrapped))
+    }
+
+    @Test
+    fun `buildValidChatHistory enforces alternating user-model pairs ending with model`() {
+        val raw = listOf(
+            TutorMessage(id = 1, role = "model", content = "Stray intro", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 2, role = "user", content = "First question", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 3, role = "user", content = "Refined question", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 4, role = "model", content = "   ", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 5, role = "model", content = "Answer one", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 6, role = "user", content = "Unanswered trailing", subject = "Physics", level = "Beginner"),
+        )
+        val sanitized = buildValidChatHistory(raw, maxMessages = 10)
+        assertEquals(2, sanitized.size)
+        assertEquals("user", sanitized[0].role)
+        assertEquals("Refined question", (sanitized[0].parts.first() as TextPart).text)
+        assertEquals("model", sanitized[1].role)
+        assertEquals("Answer one", (sanitized[1].parts.first() as TextPart).text)
+
+        val longer = listOf(
+            TutorMessage(id = 1, role = "user", content = "Q1", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 2, role = "model", content = "A1", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 3, role = "user", content = "Q2", subject = "Physics", level = "Beginner"),
+            TutorMessage(id = 4, role = "model", content = "A2", subject = "Physics", level = "Beginner"),
+        )
+        val capped = buildValidChatHistory(longer, maxMessages = 3)
+        assertEquals(2, capped.size)
+        assertEquals("user", capped[0].role)
+        assertEquals("Q2", (capped[0].parts.first() as TextPart).text)
+    }
+
+    @Test
+    fun `tutor viewmodel retries failed question without duplicating user messages or history`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MindForgeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val recordedCalls = mutableListOf<Pair<List<TutorMessage>, String>>()
+            var shouldFailNext = true
+            val fakeAi = object : AiStudyService {
+                override fun streamStudyNote(material: StudyMaterial, pdfBytes: ByteArray?, category: NoteCategory): Flow<String> = flow { }
+                override fun streamTutorReply(
+                    history: List<TutorMessage>,
+                    question: String,
+                    subject: String,
+                    level: ExplanationLevel,
+                ): Flow<String> = flow {
+                    recordedCalls.add(history to question)
+                    if (shouldFailNext) throw RuntimeException("Network unavailable")
+                    emit("Answer for: $question")
+                }
+                override suspend fun generateQuiz(
+                    material: StudyMaterial?, pdfBytes: ByteArray?, subject: String,
+                    difficulty: QuizDifficulty, questionCount: Int,
+                    includeMultipleChoice: Boolean, includeTrueFalse: Boolean,
+                ): GeneratedQuizDraft = throw UnsupportedOperationException()
+                override suspend fun generateConceptMap(material: StudyMaterial, pdfBytes: ByteArray?): GeneratedConceptMapDraft =
+                    throw UnsupportedOperationException()
+            }
+
+            val repo = MindForgeRepository(db, DocumentImporter(context), fakeAi)
+            val vm = TutorViewModel(repo, PreferencesStore(context))
+            val collectJob = launch { vm.messages.collect { } }
+
+            fun awaitIdle() {
+                repeat(80) {
+                    advanceUntilIdle()
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    if (!vm.uiState.value.isResponding) return
+                    Thread.sleep(25)
+                }
+            }
+
+            // 1. Send first question (fails)
+            vm.sendQuestion("What is inertia?")
+            awaitIdle()
+            assertEquals("What is inertia?", vm.uiState.value.lastFailedQuestion)
+            assertEquals(1, db.tutorMessageDao().search("inertia").size)
+            assertTrue(vm.uiState.value.error != null)
+
+            // 2. Retry same failed question (succeeds) — must NOT duplicate user msg or history!
+            shouldFailNext = false
+            vm.retryLastFailed()
+            awaitIdle()
+            var allAfterRetry = repo.tutorHistory.first()
+            assertEquals(2, allAfterRetry.size)
+            assertEquals("user", allAfterRetry[0].role)
+            assertEquals("model", allAfterRetry[1].role)
+            assertEquals(0, recordedCalls[1].first.size) // No duplicate user turn in history!
+            assertEquals("What is inertia?", recordedCalls[1].second)
+
+            // 3. Send a second distinct question
+            vm.sendQuestion("Define force")
+            awaitIdle()
+            val allAfterSecond = repo.tutorHistory.first()
+            assertEquals(4, allAfterSecond.size)
+            assertEquals(2, recordedCalls[2].first.size)
+
+            // 4. Regenerate last reply — must keep exact clean history before second question
+            val lastModel = allAfterSecond.last()
+            vm.regenerateLastResponse(lastModel)
+            awaitIdle()
+            val allAfterRegen = repo.tutorHistory.first()
+            assertEquals(4, allAfterRegen.size)
+            assertEquals(2, recordedCalls[3].first.size)
+            assertEquals("Define force", recordedCalls[3].second)
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+            db.close()
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.local.ConceptEdge
 import com.example.data.local.ConceptNode
@@ -18,9 +19,16 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import java.io.EOFException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -52,7 +60,17 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
-class FirebaseGeminiService : AiStudyService {
+class FirebaseGeminiService(
+    private val context: Context? = null,
+) : AiStudyService {
+
+    private fun ensureFirebaseReady() {
+        val ctx = context ?: return
+        val diag = firebaseConfigDiagnostic(ctx)
+        if (diag != null) {
+            throw IllegalStateException(diag)
+        }
+    }
 
     private fun baseModel(
         modelName: String,
@@ -60,20 +78,23 @@ class FirebaseGeminiService : AiStudyService {
         systemInstructionText: String? = null,
         schema: Schema? = null,
         maxTokens: Int = 4096,
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            maxOutputTokens = maxTokens
-            if (schema != null) {
-                responseMimeType = "application/json"
-                responseSchema = schema
-            }
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        },
-        systemInstruction = systemInstructionText?.let { text -> content { text(text) } },
-    )
+    ): GenerativeModel {
+        ensureFirebaseReady()
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                maxOutputTokens = maxTokens
+                if (schema != null) {
+                    responseMimeType = "application/json"
+                    responseSchema = schema
+                }
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = systemInstructionText?.let { text -> content { text(text) } },
+        )
+    }
 
     private val noteSystemPrompt =
         "You are Aevyra ForgeNotes, an academic study assistant. " +
@@ -229,13 +250,11 @@ class FirebaseGeminiService : AiStudyService {
             "Be accurate, honest when a premise is ambiguous, and concise."
 
         val primary = baseModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemText, maxTokens = 4096)
-        val fallback = baseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemText, maxTokens = 4096)
-
-        val chatHistory = history.takeLast(10).map { msg ->
-            content(role = if (msg.role == "user") "user" else "model") {
-                text(msg.content)
-            }
+        val fallback by lazy {
+            baseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemText, maxTokens = 4096)
         }
+
+        val chatHistory = buildValidChatHistory(history, maxMessages = 10)
 
         var emittedAny = false
         try {
@@ -264,7 +283,8 @@ class FirebaseGeminiService : AiStudyService {
             throw e
         } catch (e: Exception) {
             if (emittedAny || !isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary tutor hit transient error; falling back", e)
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary tutor hit transient error (${rootCauseSummary(e)}); falling back", e)
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 val chat = fallback.startChat(history = chatHistory)
                 chat.sendMessageStream(question).collect { chunk ->
@@ -446,19 +466,6 @@ class FirebaseGeminiService : AiStudyService {
         }
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
-    }
-
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -479,22 +486,121 @@ class FirebaseGeminiService : AiStudyService {
     }
 }
 
+internal fun causeChain(error: Throwable, maxDepth: Int = 6): List<Throwable> {
+    val chain = mutableListOf<Throwable>()
+    var current: Throwable? = error
+    while (current != null && chain.size < maxDepth && chain.none { it === current }) {
+        chain.add(current)
+        current = current.cause
+    }
+    return chain
+}
+
+fun rootCauseSummary(error: Throwable): String {
+    val chain = causeChain(error)
+    val deepest = chain.lastOrNull { it !== error && !it.message.isNullOrBlank() }
+        ?: chain.lastOrNull { it !== error }
+        ?: error
+    val msg = deepest.message?.trim()?.take(180).orEmpty()
+    return if (msg.isNotEmpty()) "${deepest.javaClass.simpleName}: $msg" else deepest.javaClass.simpleName
+}
+
+internal fun isTransientAiFailure(e: Exception): Boolean {
+    if (e is RequestTimeoutException || e is QuotaExceededException) return true
+    val chain = causeChain(e)
+    val combinedMessage = chain.mapNotNull { it.message?.lowercase() }.joinToString(" | ")
+    if ("app check" in combinedMessage || "attestation" in combinedMessage ||
+        NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage)
+    ) {
+        return false
+    }
+    if (e is ServerException) {
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
+    }
+    if (e is UnknownException) {
+        val hasTransientIoCause = chain.any {
+            it is SocketTimeoutException || it is InterruptedIOException || it is EOFException
+        }
+        return hasTransientIoCause ||
+            TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
+    }
+    return false
+}
+
+/**
+ * Ensures chat history sent to Gemini's startChat() strictly alternates user -> model,
+ * starts with "user", ends with "model", and contains no blank entries.
+ */
+internal fun buildValidChatHistory(history: List<TutorMessage>, maxMessages: Int = 10): List<Content> {
+    if (history.isEmpty() || maxMessages <= 0) return emptyList()
+
+    val normalized = mutableListOf<Pair<String, String>>()
+    for (msg in history) {
+        val text = msg.content.trim()
+        if (text.isEmpty()) continue
+        val role = if (msg.role.equals("user", ignoreCase = true)) "user" else "model"
+        if (normalized.isEmpty()) {
+            if (role == "user") normalized.add(role to text)
+        } else if (normalized.last().first == role) {
+            normalized[normalized.lastIndex] = role to text
+        } else {
+            normalized.add(role to text)
+        }
+    }
+
+    while (normalized.isNotEmpty() && normalized.last().first != "model") {
+        normalized.removeAt(normalized.lastIndex)
+    }
+
+    var capped = normalized.takeLast(maxMessages)
+    if (capped.isNotEmpty() && capped.first().first != "user") {
+        capped = capped.drop(1)
+    }
+    return capped.map { (role, text) ->
+        content(role = role) { text(text) }
+    }
+}
+
 fun friendlyAiError(error: Throwable): String {
-    val msg = error.message.orEmpty().lowercase()
+    val chain = causeChain(error)
+    val combinedMsg = chain.mapNotNull { it.message?.lowercase() }.joinToString(" | ")
+    val root = chain.lastOrNull { it !== error && !it.message.isNullOrBlank() }
+        ?: chain.lastOrNull { it !== error }
+        ?: error
+    val rootDetail = root.localizedMessage?.trim()?.take(140)?.ifBlank { null }
+
     return when {
-        error is TimeoutCancellationException || error is RequestTimeoutException || "deadline" in msg ->
+        chain.any { it is TimeoutCancellationException || it is RequestTimeoutException || it is SocketTimeoutException } ||
+            "deadline" in combinedMsg || "timed out" in combinedMsg ->
             "The AI request timed out. Check your connection and try again."
-        error is QuotaExceededException || "429" in msg || "quota" in msg || "rate limit" in msg ->
+        error is QuotaExceededException || "429" in combinedMsg || "quota" in combinedMsg ||
+            "rate limit" in combinedMsg || "resource_exhausted" in combinedMsg ->
             "AI rate limit reached. Please wait a moment and try again."
-        "default firebaseapp is not initialized" in msg || "firebaseapp" in msg ->
-            "Firebase is not initialized yet. Verify app/google-services.json matches this app package and restart."
-        "app check" in msg || "403" in msg ->
-            "AI service verification failed (403). Please ensure the app is launched from a configured environment."
-        "unable to resolve host" in msg || "network" in msg || "offline" in msg || "connect" in msg ->
+        "firebase config missing from this apk" in combinedMsg || "firebase failed to initialize" in combinedMsg ->
+            error.message ?: "Firebase is not initialized in this build."
+        "default firebaseapp is not initialized" in combinedMsg ->
+            "Firebase is not initialized in this build. Verify app/google-services.json matches com.aistudio.mindforge.kxqtrm and rebuild."
+        "app check" in combinedMsg || "attestation" in combinedMsg || "403" in combinedMsg -> {
+            val detail = rootDetail?.let { " ($it)" }.orEmpty()
+            "AI service verification failed (403)$detail. Ensure Firebase AI Logic and App Check are configured for this build."
+        }
+        chain.any { it is SSLException } || "ssl" in combinedMsg || "handshake" in combinedMsg ||
+            "certpathvalidatorexception" in combinedMsg ->
+            "Secure connection to Gemini AI failed. Check your device date/time and network, then retry."
+        chain.any { it is UnknownHostException || it is ConnectException } ||
+            "unable to resolve host" in combinedMsg || "failed to connect" in combinedMsg ||
+            "no address associated" in combinedMsg || "network" in combinedMsg || "offline" in combinedMsg ->
             "No internet connection. Your saved notes, quizzes, and maps remain available offline."
-        "response stopped" in msg ->
+        "response stopped" in combinedMsg ->
             "Response was cut short. Try selecting a shorter study passage or fewer questions."
-        else -> error.localizedMessage?.take(180)?.ifBlank { null }
+        "serialization" in combinedMsg || "unexpected json" in combinedMsg || "malformed" in combinedMsg ->
+            "Received an unexpected stream format from Gemini AI (${root.javaClass.simpleName}). Please retry."
+        error is UnknownException && root !== error ->
+            "AI request failed (${root.javaClass.simpleName}${rootDetail?.let { ": $it" }.orEmpty()}). Please retry."
+        else -> rootDetail
+            ?: error.localizedMessage?.take(180)?.ifBlank { null }
             ?: "Something went wrong while contacting Gemini AI. Please try again."
     }
 }

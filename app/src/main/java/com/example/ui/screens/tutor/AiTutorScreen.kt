@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,6 +65,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -96,6 +98,7 @@ fun AiTutorScreen(
     viewModel: TutorViewModel,
     isOnline: Boolean,
     hapticsEnabled: Boolean,
+    firebaseDiagnostic: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -119,25 +122,28 @@ fun AiTutorScreen(
             .imePadding()
             .testTag("ai_tutor_screen"),
     ) {
-        // Header + Controls
+        // Compact Header + Level & Scrollable Subject Selectors
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(top = 8.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))),
                         contentAlignment = Alignment.Center,
@@ -146,24 +152,31 @@ fun AiTutorScreen(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     Column {
                         Text(
                             text = "Aevyra AI Tutor",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${uiState.subject} • ${uiState.level.label} level",
+                            text = "${uiState.subject} • ${uiState.level.label}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 if (messages.isNotEmpty()) {
-                    IconButton(onClick = { showClearDialog = true }) {
+                    IconButton(
+                        onClick = { showClearDialog = true },
+                        modifier = Modifier.testTag("tutor_clear_button"),
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteSweep,
                             contentDescription = "Clear chat history",
@@ -173,18 +186,52 @@ fun AiTutorScreen(
                 }
             }
 
-            if (!isOnline) {
+            if (firebaseDiagnostic != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = "Firebase configuration error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = firebaseDiagnostic,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            } else if (!isOnline) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MindForgeTokens.colors.warningContainer,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = MindForgeTokens.colors.warning, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = MindForgeTokens.colors.warning,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
                             text = "Offline — previous messages stay readable locally.",
                             style = MaterialTheme.typography.bodySmall,
@@ -194,28 +241,31 @@ fun AiTutorScreen(
                 }
             }
 
-            // Explanation Level Selector
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+            // Explanation Level Selector (scroll-safe on narrow devices)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ExplanationLevel.entries.forEach { lvl ->
+                items(ExplanationLevel.entries) { lvl ->
                     FilterChip(
                         selected = uiState.level == lvl,
                         onClick = { viewModel.setLevel(lvl) },
-                        label = { Text(lvl.label, maxLines = 1) },
-                        modifier = Modifier.weight(1f),
+                        label = { Text(lvl.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
 
-            // Subject Selector
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Horizontally scrollable Subject Selector
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("tutor_subject_chips"),
+            ) {
                 items(MindForgeSubjects.all) { subj ->
                     FilterChip(
                         selected = uiState.subject == subj,
                         onClick = { viewModel.setSubject(subj) },
-                        label = { Text(subj) },
+                        label = { Text(subj, maxLines = 1) },
                     )
                 }
             }
@@ -240,13 +290,13 @@ fun AiTutorScreen(
             }
         }
 
-        // Conversation List
+        // Conversation Area — takes all remaining vertical space
         if (messages.isEmpty() && !uiState.isResponding) {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
                     val previewPainter = if (LocalInspectionMode.current) {
@@ -259,22 +309,22 @@ fun AiTutorScreen(
                         error = previewPainter,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(190.dp)
+                            .width(156.dp)
                             .aspectRatio(4f / 3f)
-                            .clip(RoundedCornerShape(22.dp)),
+                            .clip(RoundedCornerShape(20.dp)),
                     )
                 }
                 item {
                     Text(
                         text = "Ask anything academic",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Step-by-step derivations, plain-language intuition, worked examples, and formulas adapted to your level.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Step-by-step derivations, plain-language intuition, and worked examples adapted to your level.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
@@ -291,23 +341,27 @@ fun AiTutorScreen(
                             text = prompt,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                         )
                     }
                 }
             }
         } else {
+            val lastModelId = messages.lastOrNull { it.role != "user" }?.id
+            val lastMsgId = messages.lastOrNull()?.id
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    val isTrailingUnansweredUser = msg.role == "user" && msg.id == lastMsgId && !uiState.isResponding
                     ChatBubble(
                         message = msg,
                         timestamp = timeFmt.format(Date(msg.createdAt)),
-                        canRegenerate = msg.role != "user" && !uiState.isResponding && msg.id == messages.lastOrNull { it.role != "user" }?.id,
+                        canRegenerate = msg.role != "user" && !uiState.isResponding && msg.id == lastModelId,
+                        canRetryUser = isTrailingUnansweredUser,
                         onCopy = {
                             if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             DocumentExporter.copyToClipboard(context, "Aevyra AI Tutor", msg.content)
@@ -316,6 +370,7 @@ fun AiTutorScreen(
                             DocumentExporter.shareText(context, "Aevyra Tutor • ${msg.subject}", msg.content)
                         },
                         onRegenerate = { viewModel.regenerateLastResponse(msg) },
+                        onRetryUser = { viewModel.retryUnansweredUserMessage(msg) },
                     )
                 }
                 if (uiState.isResponding) {
@@ -326,7 +381,7 @@ fun AiTutorScreen(
             }
         }
 
-        // Composer Bar with Persisted Draft, Paste & Clear
+        // Composer Bar — always visible above keyboard & bottom nav
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -336,15 +391,15 @@ fun AiTutorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OutlinedTextField(
                     value = uiState.draftText,
                     onValueChange = viewModel::updateDraft,
-                    placeholder = { Text("Ask a question or paste a formula…") },
+                    placeholder = { Text("Ask a question or paste a formula…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = 4,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     trailingIcon = {
                         if (uiState.draftText.isNotEmpty()) {
                             IconButton(onClick = viewModel::clearDraft) {
@@ -439,17 +494,19 @@ private fun ChatBubble(
     message: TutorMessage,
     timestamp: String,
     canRegenerate: Boolean,
+    canRetryUser: Boolean,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onRegenerate: () -> Unit,
+    onRetryUser: () -> Unit,
 ) {
     val isUser = message.role == "user"
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 330.dp),
+            modifier = Modifier.widthIn(max = 340.dp),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -459,7 +516,7 @@ private fun ChatBubble(
             color = if (isUser) ElectricBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
             border = if (isUser) null else BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.65f)),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!isUser) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -477,34 +534,43 @@ private fun ChatBubble(
                         )
                     }
                     FormattedStudyText(markdown = message.content)
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        IconButton(onClick = onCopy) {
-                            Icon(
-                                Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy response",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        item {
+                            TextButton(
+                                onClick = onCopy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("tutor_copy_button"),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Copy", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
-                        IconButton(onClick = onShare) {
-                            Icon(
-                                Icons.Outlined.Share,
-                                contentDescription = "Share response",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        item {
+                            TextButton(
+                                onClick = onShare,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("tutor_share_button"),
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Share", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                         if (canRegenerate) {
-                            IconButton(onClick = onRegenerate) {
-                                Icon(
-                                    Icons.Outlined.Refresh,
-                                    contentDescription = "Regenerate response",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            item {
+                                TextButton(
+                                    onClick = onRegenerate,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("tutor_regenerate_button"),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Regenerate", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -525,6 +591,17 @@ private fun ChatBubble(
                 }
             }
         }
+        if (canRetryUser) {
+            TextButton(
+                onClick = onRetryUser,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.testTag("tutor_retry_user_msg"),
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Retry", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
@@ -535,12 +612,12 @@ private fun StreamingBubble(text: String) {
         horizontalArrangement = Arrangement.Start,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 330.dp),
+            modifier = Modifier.widthIn(max = 340.dp),
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, CyanSpark.copy(alpha = 0.5f)),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

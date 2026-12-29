@@ -28,7 +28,7 @@ class MindForgeContainer(context: Context) {
     val database: MindForgeDatabase by lazy { MindForgeDatabase.getInstance(appContext) }
     val preferencesStore: PreferencesStore by lazy { PreferencesStore(appContext) }
     val documentImporter: DocumentImporter by lazy { DocumentImporter(appContext) }
-    val aiService: AiStudyService by lazy { FirebaseGeminiService() }
+    val aiService: AiStudyService by lazy { FirebaseGeminiService(appContext) }
     val connectivityObserver: ConnectivityObserver by lazy { ConnectivityObserver(appContext) }
     val repository: MindForgeRepository by lazy {
         MindForgeRepository(database, documentImporter, aiService)

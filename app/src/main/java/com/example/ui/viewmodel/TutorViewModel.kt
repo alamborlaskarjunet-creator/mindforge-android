@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.friendlyAiError
+import com.example.data.ai.rootCauseSummary
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.PreferencesStore
 import com.example.data.local.TutorMessage
@@ -86,15 +87,31 @@ class TutorViewModel(
         viewModelScope.launch { preferencesStore.setTutorDraft("") }
     }
 
-    fun sendQuestion(rawQuestion: String, saveUserMessage: Boolean = true) {
+    fun sendQuestion(
+        rawQuestion: String,
+        saveUserMessage: Boolean = true,
+        historyOverride: List<TutorMessage>? = null,
+    ) {
         val question = rawQuestion.trim()
-        if (question.isEmpty() || _uiState.value.isResponding) return
+        if (question.isEmpty()) return
+        if (_uiState.value.isResponding || replyJob?.isActive == true) return
 
         val currentSubject = _uiState.value.subject
         val currentLevel = _uiState.value.level
-        val historySnapshot = messages.value
 
-        replyJob?.cancel()
+        // On retry (saveUserMessage = false), never send the trailing duplicate user message in history.
+        val historySnapshot = historyOverride ?: if (!saveUserMessage) {
+            val all = messages.value
+            val last = all.lastOrNull()
+            if (last != null && last.role == "user" && last.content.trim() == question) {
+                all.dropLast(1)
+            } else {
+                all
+            }
+        } else {
+            messages.value
+        }
+
         if (saveUserMessage) clearDraft()
 
         _uiState.update {
@@ -131,7 +148,11 @@ class TutorViewModel(
                         durationMinutes = 4,
                     )
                     _uiState.update {
-                        it.copy(isResponding = false, streamingReply = "", lastFailedQuestion = null)
+                        it.copy(
+                            isResponding = false,
+                            streamingReply = "",
+                            lastFailedQuestion = null,
+                        )
                     }
                 } else {
                     _uiState.update {
@@ -157,7 +178,7 @@ class TutorViewModel(
                 _uiState.update { it.copy(isResponding = false, streamingReply = "") }
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Tutor stream failed", e)
+                Log.e(TAG, "Tutor stream failed [cause=${rootCauseSummary(e)}]", e)
                 _uiState.update {
                     it.copy(
                         isResponding = false,
@@ -171,22 +192,100 @@ class TutorViewModel(
     }
 
     fun retryLastFailed() {
-        val failed = _uiState.value.lastFailedQuestion ?: return
+        val failed = _uiState.value.lastFailedQuestion
+            ?: messages.value.lastOrNull()?.takeIf { it.role == "user" }?.content
+            ?: return
         sendQuestion(failed, saveUserMessage = false)
     }
 
+    fun retryUnansweredUserMessage(userMessage: TutorMessage) {
+        if (_uiState.value.isResponding || replyJob?.isActive == true) return
+        val all = messages.value
+        val idx = all.indexOfFirst { it.id == userMessage.id }
+        val priorHistory = if (idx >= 0) all.subList(0, idx) else all
+        sendQuestion(
+            rawQuestion = userMessage.content,
+            saveUserMessage = false,
+            historyOverride = priorHistory,
+        )
+    }
+
     fun regenerateLastResponse(modelMessage: TutorMessage) {
-        if (_uiState.value.isResponding) return
+        if (_uiState.value.isResponding || replyJob?.isActive == true) return
         val all = messages.value
         val modelIndex = all.indexOfFirst { it.id == modelMessage.id }
-        val precedingUser = if (modelIndex > 0) {
-            all.subList(0, modelIndex).lastOrNull { it.role == "user" }
-        } else null
-        if (precedingUser == null) return
+        val precedingUserIndex = if (modelIndex > 0) {
+            (modelIndex - 1 downTo 0).firstOrNull { all[it].role == "user" } ?: -1
+        } else -1
+        if (precedingUserIndex < 0) return
 
-        viewModelScope.launch {
+        val precedingUser = all[precedingUserIndex]
+        val cleanHistoryBefore = all.subList(0, precedingUserIndex).toList()
+        val currentSubject = _uiState.value.subject
+        val currentLevel = _uiState.value.level
+
+        _uiState.update {
+            it.copy(
+                isResponding = true,
+                streamingReply = "",
+                error = null,
+                lastFailedQuestion = null,
+            )
+        }
+
+        replyJob = viewModelScope.launch {
             repository.deleteTutorMessage(modelMessage.id)
-            sendQuestion(precedingUser.content, saveUserMessage = false)
+            val buffer = StringBuilder()
+            try {
+                repository.streamTutorReply(
+                    history = cleanHistoryBefore,
+                    question = precedingUser.content,
+                    subject = currentSubject,
+                    level = currentLevel,
+                ).collect { delta ->
+                    buffer.append(delta)
+                    _uiState.update { it.copy(streamingReply = buffer.toString()) }
+                }
+                val finalReply = buffer.toString().trim()
+                if (finalReply.isNotEmpty()) {
+                    repository.saveTutorMessage("model", finalReply, currentSubject, currentLevel)
+                    _uiState.update {
+                        it.copy(isResponding = false, streamingReply = "", lastFailedQuestion = null)
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isResponding = false,
+                            streamingReply = "",
+                            error = "AI Tutor returned an empty reply. Please retry.",
+                            lastFailedQuestion = precedingUser.content,
+                        )
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Tutor regenerate timed out", e)
+                _uiState.update {
+                    it.copy(
+                        isResponding = false,
+                        streamingReply = "",
+                        error = friendlyAiError(e),
+                        lastFailedQuestion = precedingUser.content,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isResponding = false, streamingReply = "") }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Tutor regenerate failed [cause=${rootCauseSummary(e)}]", e)
+                _uiState.update {
+                    it.copy(
+                        isResponding = false,
+                        streamingReply = "",
+                        error = friendlyAiError(e),
+                        lastFailedQuestion = precedingUser.content,
+                    )
+                }
+            }
         }
     }
 
