@@ -203,6 +203,8 @@ data class TutorMessage(
     val subject: String,
     val level: String,
     val createdAt: Long = System.currentTimeMillis(),
+    // v3 column: persisted attachment metadata scoped to this message
+    val attachmentsJson: String = "[]",
 )
 
 @Entity(tableName = "search_history")

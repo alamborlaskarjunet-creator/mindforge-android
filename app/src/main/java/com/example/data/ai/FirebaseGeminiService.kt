@@ -10,12 +10,16 @@ import com.example.data.local.QuestionType
 import com.example.data.local.QuizDifficulty
 import com.example.data.local.StudyMaterial
 import com.example.data.local.TutorMessage
+import com.example.data.tutor.TutorAttachmentKind
+import com.example.data.tutor.TutorAttachmentPayload
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FinishReason
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -243,24 +247,44 @@ class FirebaseGeminiService(
         question: String,
         subject: String,
         level: ExplanationLevel,
+        attachments: List<TutorAttachmentPayload>,
     ): Flow<String> = flow {
-        val systemText = "You are Aevyra AI Tutor specializing in $subject and academic subjects. " +
-            "Explanation level: ${level.label}. ${level.guidance} " +
-            "Provide step-by-step reasoning, clear examples, and explain mathematical formulas clearly using readable notation in backticks. " +
-            "Be accurate, honest when a premise is ambiguous, and concise."
+        val systemText = buildString {
+            append("You are Aevyra AI Tutor, an original academic educator specializing in $subject. ")
+            append("Explanation level: ${level.label}. ${level.guidance} ")
+            append("Always write original, independently phrased explanations and fresh examples; never quote textbook passages, solution manuals, or copyrighted articles verbatim. ")
+            append("When solving numerical problems, derivations, or proofs, organize clearly as: ")
+            append("1. Concept, 2. Given information, 3. Relevant formula, 4. Step-by-step explanation, 5. Final answer, 6. Practical example. ")
+            append("For simple conceptual or definitional questions, answer directly and naturally without forcing all 6 headings. ")
+            append("Format mathematical and chemical equations in clean textbook notation using standard LaTeX delimiters ")
+            append("(\$\$...\$\$ for display equations/multi-line derivations and \$...\$ for inline math) or clean Unicode symbols (e.g., x², H₂O, →, ±, √, Δ). ")
+            append("Never place ordinary mathematical or chemical equations inside programming code blocks (```). ")
+            append("Only use fenced code blocks for real programming source code in Computer Science. ")
+            if (attachments.isNotEmpty()) {
+                append("The learner attached study material(s) (documents and/or images). ")
+                append("Read every attached file/image carefully (text, handwritten notes, diagrams, math expressions, chemical equations, physics problems). ")
+                append("Base document-specific answers strictly on what is present in the attachments. ")
+                append("Clearly label any extra clarifying context outside the attachments with '[Additional Explanation]'. ")
+                append("If something requested is missing or illegible in an attachment, state that honestly instead of inventing details. ")
+            }
+            append("Be accurate, honest when a premise is ambiguous, and concise.")
+        }
 
         val primary = baseModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemText, maxTokens = 4096)
         val fallback by lazy {
             baseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemText, maxTokens = 4096)
         }
 
-        val chatHistory = buildValidChatHistory(history, maxMessages = 10)
+        // Strict subject isolation: never leak history from unrelated subjects.
+        val subjectHistory = history.filter { it.subject.equals(subject, ignoreCase = true) }
+        val chatHistory = buildValidChatHistory(subjectHistory, maxMessages = 10)
+        val userMessageContent = buildTutorUserContent(question, attachments)
 
         var emittedAny = false
         try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
                 val chat = primary.startChat(history = chatHistory)
-                chat.sendMessageStream(question).collect { chunk ->
+                chat.sendMessageStream(userMessageContent).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         emittedAny = true
@@ -274,7 +298,7 @@ class FirebaseGeminiService(
             Log.w(TAG, "Primary tutor timed out before first token; falling back", e)
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 val chat = fallback.startChat(history = chatHistory)
-                chat.sendMessageStream(question).collect { chunk ->
+                chat.sendMessageStream(userMessageContent).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) emit(delta)
                 }
@@ -287,7 +311,7 @@ class FirebaseGeminiService(
             Log.w(TAG, "Primary tutor hit transient error (${rootCauseSummary(e)}); falling back", e)
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 val chat = fallback.startChat(history = chatHistory)
-                chat.sendMessageStream(question).collect { chunk ->
+                chat.sendMessageStream(userMessageContent).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) emit(delta)
                 }
@@ -344,7 +368,7 @@ class FirebaseGeminiService(
             throw IllegalStateException("AI returned an empty quiz response.")
         }
 
-        val json = JSONObject(rawJson)
+        val json = parseCompleteJsonObject(rawJson, contextLabel = "quiz")
         val title = json.optString("title", "$subject ${difficulty.label} Quiz").ifBlank { "$subject Quiz" }
         val arr = json.getJSONArray("questions")
         val questions = buildList {
@@ -401,7 +425,7 @@ class FirebaseGeminiService(
             throw IllegalStateException("AI returned an empty concept map response.")
         }
 
-        val json = JSONObject(rawJson)
+        val json = parseCompleteJsonObject(rawJson, contextLabel = "concept map")
         val title = json.optString("title", "${material.title} Map").ifBlank { "${material.title} Map" }
         val nodesArr = json.getJSONArray("nodes")
         val count = nodesArr.length().coerceAtLeast(1)
@@ -486,6 +510,61 @@ class FirebaseGeminiService(
     }
 }
 
+internal fun buildTutorUserContent(
+    question: String,
+    attachments: List<TutorAttachmentPayload>,
+): Content = content(role = "user") {
+    attachments.forEach { att ->
+        when (att.kind) {
+            TutorAttachmentKind.IMAGE -> {
+                val bytes = att.inlineBytes
+                if (bytes != null && bytes.isNotEmpty()) {
+                    text("Attached image (${att.displayName}) — inspect carefully (text, formulas, diagrams, handwriting, chemical equations):")
+                    inlineData(bytes, att.mimeType)
+                }
+            }
+            TutorAttachmentKind.PDF -> {
+                val bytes = att.inlineBytes
+                if (bytes != null && bytes.isNotEmpty()) {
+                    text("Attached PDF document (${att.displayName}) — base document answers strictly on this file:")
+                    inlineData(bytes, "application/pdf")
+                }
+            }
+            TutorAttachmentKind.TEXT, TutorAttachmentKind.DOCX -> {
+                val docText = att.extractedText?.trim().orEmpty()
+                if (docText.isNotEmpty()) {
+                    text("ATTACHED ${att.kind.label.uppercase()} DOCUMENT (${att.displayName}):\n\"\"\"\n${docText.take(50_000)}\n\"\"\"")
+                }
+            }
+        }
+    }
+    text(question)
+}
+
+/**
+ * Validates that a collected structured-generation response is a complete, non-truncated JSON object
+ * before invoking JSONObject, preventing raw EOF / JSONException crashes.
+ */
+internal fun parseCompleteJsonObject(rawJson: String, contextLabel: String): JSONObject {
+    val trimmed = rawJson.trim()
+    if (trimmed.isEmpty()) {
+        throw IllegalStateException("AI returned an empty $contextLabel response. Please retry.")
+    }
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+        throw IllegalStateException(
+            "AI returned an incomplete $contextLabel response before finishing. Please retry or use a smaller source."
+        )
+    }
+    return try {
+        JSONObject(trimmed)
+    } catch (e: Exception) {
+        throw IllegalStateException(
+            "AI returned a malformed $contextLabel response. Please retry.",
+            e,
+        )
+    }
+}
+
 internal fun causeChain(error: Throwable, maxDepth: Int = 6): List<Throwable> {
     val chain = mutableListOf<Throwable>()
     var current: Throwable? = error
@@ -505,11 +584,30 @@ fun rootCauseSummary(error: Throwable): String {
     return if (msg.isNotEmpty()) "${deepest.javaClass.simpleName}: $msg" else deepest.javaClass.simpleName
 }
 
+internal fun isJsonDecodingOrTruncatedError(chain: List<Throwable>, combinedMessage: String): Boolean {
+    val classNames = chain.map { it.javaClass.simpleName.lowercase() }
+    return classNames.any {
+        "jsondecodingexception" in it || "serializationexception" in it || "eofexception" in it
+    } ||
+        "expected end of the object" in combinedMessage ||
+        "but had eof" in combinedMessage ||
+        "unexpected eof" in combinedMessage ||
+        "unexpected json token" in combinedMessage ||
+        "malformed json" in combinedMessage
+}
+
+internal fun finishReasonFromError(error: Throwable): FinishReason? {
+    val stopped = causeChain(error).filterIsInstance<ResponseStoppedException>().firstOrNull() ?: return null
+    return stopped.response.candidates.firstOrNull()?.finishReason
+}
+
 internal fun isTransientAiFailure(e: Exception): Boolean {
+    // Never retry/bypass content-policy, copyright/recitation, or safety finish reasons.
+    if (e is ResponseStoppedException) return false
     if (e is RequestTimeoutException || e is QuotaExceededException) return true
     val chain = causeChain(e)
     val combinedMessage = chain.mapNotNull { it.message?.lowercase() }.joinToString(" | ")
-    if ("app check" in combinedMessage || "attestation" in combinedMessage ||
+    if ("recitation" in combinedMessage || "app check" in combinedMessage || "attestation" in combinedMessage ||
         NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage)
     ) {
         return false
@@ -523,6 +621,7 @@ internal fun isTransientAiFailure(e: Exception): Boolean {
             it is SocketTimeoutException || it is InterruptedIOException || it is EOFException
         }
         return hasTransientIoCause ||
+            isJsonDecodingOrTruncatedError(chain, combinedMessage) ||
             TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
             TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
     }
@@ -571,6 +670,25 @@ fun friendlyAiError(error: Throwable): String {
         ?: error
     val rootDetail = root.localizedMessage?.trim()?.take(140)?.ifBlank { null }
 
+    // 1. Handle distinct generation finish reasons (RECITATION, SAFETY, MAX_TOKENS, etc.)
+    val finishReason = finishReasonFromError(error)
+    if (finishReason == FinishReason.RECITATION || finishReason == FinishReason.IMAGE_RECITATION || "recitation" in combinedMsg) {
+        return "Response paused by the originality filter (Recitation): the draft closely matched published material. " +
+            "Try rephrasing your question, asking for a step-by-step explanation in simpler words, or attaching your own notes."
+    }
+    if (finishReason == FinishReason.MAX_TOKENS || "max_tokens" in combinedMsg) {
+        return "The explanation hit the output length limit before finishing. Ask a narrower follow-up or request a shorter summary."
+    }
+    if (finishReason == FinishReason.SAFETY || finishReason == FinishReason.BLOCKLIST ||
+        finishReason == FinishReason.PROHIBITED_CONTENT || finishReason == FinishReason.IMAGE_SAFETY ||
+        "prohibited_content" in combinedMsg || "blocklist" in combinedMsg || "reason: safety" in combinedMsg
+    ) {
+        return "This response was blocked by Gemini's safety filters. Please rephrase your question or verify the attached content."
+    }
+    if (finishReason == FinishReason.MALFORMED_RESPONSE || "malformed_response" in combinedMsg) {
+        return "The AI returned an incomplete response format. Please tap Retry to generate a fresh answer."
+    }
+
     return when {
         chain.any { it is TimeoutCancellationException || it is RequestTimeoutException || it is SocketTimeoutException } ||
             "deadline" in combinedMsg || "timed out" in combinedMsg ->
@@ -593,10 +711,10 @@ fun friendlyAiError(error: Throwable): String {
             "unable to resolve host" in combinedMsg || "failed to connect" in combinedMsg ||
             "no address associated" in combinedMsg || "network" in combinedMsg || "offline" in combinedMsg ->
             "No internet connection. Your saved notes, quizzes, and maps remain available offline."
+        isJsonDecodingOrTruncatedError(chain, combinedMsg) ->
+            "The AI stream was interrupted or returned an incomplete response before finishing. Please tap Retry to try again."
         "response stopped" in combinedMsg ->
-            "Response was cut short. Try selecting a shorter study passage or fewer questions."
-        "serialization" in combinedMsg || "unexpected json" in combinedMsg || "malformed" in combinedMsg ->
-            "Received an unexpected stream format from Gemini AI (${root.javaClass.simpleName}). Please retry."
+            "Response stopped before finishing. Try asking a more specific question or attaching a shorter excerpt."
         error is UnknownException && root !== error ->
             "AI request failed (${root.javaClass.simpleName}${rootDetail?.let { ": $it" }.orEmpty()}). Please retry."
         else -> rootDetail

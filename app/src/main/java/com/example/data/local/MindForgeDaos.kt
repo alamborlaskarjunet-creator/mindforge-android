@@ -190,6 +190,12 @@ interface TutorMessageDao {
     @Query("SELECT * FROM tutor_messages ORDER BY createdAt ASC, id ASC")
     fun observeAll(): Flow<List<TutorMessage>>
 
+    @Query("SELECT * FROM tutor_messages WHERE LOWER(subject) = LOWER(:subject) ORDER BY createdAt ASC, id ASC")
+    fun observeBySubject(subject: String): Flow<List<TutorMessage>>
+
+    @Query("SELECT * FROM tutor_messages WHERE LOWER(subject) = LOWER(:subject) ORDER BY createdAt ASC, id ASC")
+    suspend fun getBySubject(subject: String): List<TutorMessage>
+
     @Query(
         "SELECT * FROM tutor_messages WHERE content LIKE '%' || :q || '%' " +
             "OR subject LIKE '%' || :q || '%' ORDER BY createdAt DESC LIMIT 20"
@@ -201,6 +207,9 @@ interface TutorMessageDao {
 
     @Query("DELETE FROM tutor_messages WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM tutor_messages WHERE LOWER(subject) = LOWER(:subject)")
+    suspend fun clearHistoryForSubject(subject: String)
 
     @Query("DELETE FROM tutor_messages")
     suspend fun clearHistory()

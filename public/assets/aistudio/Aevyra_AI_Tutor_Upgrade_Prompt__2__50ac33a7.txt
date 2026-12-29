@@ -1,0 +1,211 @@
+AEVYRA AI TUTOR — COMPLETE ERROR REPAIR, MULTIMEDIA INPUT & EQUATION RENDERING UPGRADE
+
+Act as a senior Android engineer, Kotlin developer, AI integration
+specialist and UI/UX engineer.
+
+Inspect and upgrade my existing Aevyra Android application. Do not
+create a separate app or replace the existing architecture
+unnecessarily. Preserve all working features, existing design, user
+data, navigation and Firebase configuration.
+
+PART 1 — FIX RECITATION ERRORS
+
+My AI Tutor previously displayed: “Content generation stopped. Reason:
+RECITATION”
+
+This happened with some educational questions, while simpler questions
+successfully generated answers.
+
+Investigate: 1. FirebaseGeminiService.kt. 2. Gemini model configuration.
+3. System instructions and prompt construction. 4. Conversation history
+and cached responses. 5. Generation configuration and finish-reason
+handling. 6. Whether previous messages are accidentally influencing new
+requests.
+
+Requirements: - Handle RECITATION as a distinct generation finish
+reason. - Display a clear, friendly explanation when generation is
+blocked. - Do not attempt to bypass copyright or recitation
+safeguards. - Do not treat every RECITATION response as a network
+failure. - Preserve conversation history and retry functionality. -
+Ensure normal educational questions receive original, independently
+written explanations.
+
+PART 2 — FIX JSON DECODING ERRORS
+
+My app also displays:
+
+JsonDecodingException: Expected end of the object ‘}’, but had EOF
+instead at path: $
+
+The JSON input appears incomplete or empty.
+
+Investigate the complete AI response pipeline.
+
+Requirements: 1. Identify why the application expects JSON. 2. If Gemini
+is returning normal educational text, process it as text rather than
+forcing JSON decoding. 3. If structured JSON is required, use a valid
+response schema. 4. Handle empty, null, malformed and truncated
+responses safely. 5. Never parse incomplete streaming responses as
+completed JSON. 6. Handle network interruptions and generation failures.
+7. Implement safe retries for temporary errors. 8. Show understandable
+error messages instead of raw Kotlin exceptions. 9. Prevent duplicate
+responses when users retry. 10. Keep the UI responsive during
+generation.
+
+PART 3 — ADD FILE ATTACHMENTS
+
+Add a complete attachment feature to the AI Tutor input area.
+
+Users should be able to attach: - PDF documents. - TXT files. - DOCX
+documents. - Images. - Supported educational notes and documents.
+
+Requirements: - Use Android’s Storage Access Framework and modern system
+file picker. - Support multiple file attachments where practical. - Show
+attachment names, file types and previews where possible. - Allow users
+to remove an attachment before sending. - Display file upload and
+processing progress. - Handle unsupported formats and oversized files
+gracefully. - Extract readable text from supported documents. - Preserve
+document formatting where practical. - Let the AI answer questions based
+on the attached material. - Clearly distinguish information found in the
+document from additional explanations. - Do not silently invent
+information missing from an uploaded document.
+
+PART 4 — ADD PHOTO AND CAMERA INPUT
+
+Add two separate options.
+
+A. Gallery / Photos: - Select images from the phone gallery. - Support
+JPG, JPEG, PNG and other supported image formats. - Preview selected
+images. - Allow removal before sending. - Support multiple images where
+practical.
+
+B. Camera: - Add a camera button beside the message input. - Allow users
+to capture a photo of textbook pages, handwritten notes, diagrams and
+mathematical problems. - Preview the captured image before sending. -
+Allow retaking or removing the photo. - Request permissions only when
+necessary. - Use Android’s recommended camera integration and secure
+temporary file handling.
+
+The AI Tutor should be able to: - Read educational text from images. -
+Explain diagrams. - Interpret mathematical expressions. - Explain
+physics problems. - Identify chemical equations. - Extract relevant
+information from photographed textbook pages.
+
+Do not claim to support image analysis unless the selected Gemini model
+and API integration actually support it.
+
+PART 5 — PROFESSIONAL MATHEMATICAL EQUATION RENDERING
+
+This is extremely important.
+
+I do NOT want equations displayed as programming code, raw LaTeX strings
+or ugly code blocks. Equations must look like proper mathematical
+textbook notation.
+
+Examples:
+
+Newton’s second law: F = ma
+
+Quadratic equation: x = (-b ± √(b² - 4ac)) / 2a
+
+Chemical equation: 2H₂ + O₂ → 2H₂O
+
+Other requirements: - Proper fractions. - Square roots. - Superscripts
+and subscripts. - Greek symbols. - Mathematical operators. - Chemical
+formulas. - Reaction arrows. - Matrices where needed. - Properly aligned
+multi-line derivations.
+
+Use a suitable Android mathematical rendering solution, such as a
+properly configured MathJax/KaTeX-based renderer or an appropriate
+native mathematical rendering library.
+
+For normal educational text, use readable typography. Never display raw
+LaTeX delimiters such as ( … ) to users. Never put ordinary equations
+inside programming code blocks. Equations must scale correctly on
+different screen sizes and remain readable in dark and light themes.
+
+PART 6 — IMPROVE AI TUTOR INTELLIGENCE
+
+Make the AI Tutor behave like a high-quality educational assistant.
+
+It should support: - Beginner, Intermediate and Advanced explanations. -
+Physics, Mathematics, Chemistry and Computer Science. - Step-by-step
+solutions. - Original examples. - Formula explanations. - Derivations. -
+Diagram interpretation. - Uploaded document analysis. - Image-based
+question solving. - Follow-up questions. - Context-aware conversations.
+
+Add a clear explanation structure when appropriate: 1. Concept. 2. Given
+information. 3. Relevant formula. 4. Step-by-step explanation. 5. Final
+answer. 6. Practical example.
+
+Do not force this structure onto every simple question.
+
+PART 7 — SUBJECT AND CONVERSATION ISOLATION
+
+Ensure Physics, Mathematics, Chemistry and Computer Science
+conversations remain properly organized.
+
+-   Do not mix unrelated subject histories.
+-   Changing subjects must not display unrelated previous answers.
+-   Keep individual conversation histories.
+-   Ensure attachments belong to the correct conversation.
+-   Preserve saved conversations after restarting the app.
+
+PART 8 — UI/UX AND PERFORMANCE
+
+Keep Aevyra’s existing dark visual identity and polished design.
+
+Improve: - Message input experience. - Attachment buttons. - Camera and
+gallery controls. - Equation display. - Response loading indicators. -
+Error messages. - Retry actions. - Scrolling performance. - Image
+preview performance. - Memory management.
+
+Avoid: - Blocking the main thread. - Repeated unnecessary API calls. -
+Loading full-resolution images unnecessarily. - Excessive
+recomposition. - Unnecessary database operations. - Duplicate AI
+requests.
+
+Use Kotlin Coroutines, Flow and appropriate background processing.
+
+PART 9 — SECURITY AND PRIVACY
+
+-   Preserve Firebase App Check.
+-   Keep Debug and Release providers separate.
+-   Keep Play Integrity configured for release builds.
+-   Never hardcode API secrets.
+-   Never log authentication tokens.
+-   Request only necessary permissions.
+-   Handle uploaded documents and images securely.
+-   Do not upload user files without the user’s explicit action to send
+    them to the AI.
+
+PART 10 — TESTING AND FINAL DELIVERY
+
+Before declaring the work complete: 1. Run compileDebugKotlin. 2. Run
+compileReleaseKotlin. 3. Run all unit tests. 4. Test JSON and plain-text
+responses. 5. Test RECITATION handling. 6. Test empty and interrupted
+responses. 7. Test PDF and image attachments. 8. Test gallery selection.
+9. Test camera capture. 10. Test mathematical equation rendering. 11.
+Test subject switching. 12. Check for UI freezes and memory problems.
+
+Build a new debug APK.
+
+Provide: - Complete list of modified files. - Root cause of both
+previous AI errors. - New features implemented. - Tests passed and
+failed. - Any Firebase or Gemini Console configuration still required. -
+APK build location.
+
+IMPORTANT FINAL INSTRUCTIONS
+
+Do not remove existing working features. Do not redesign the entire app
+unnecessarily. Do not use fake or placeholder AI responses. Do not claim
+camera, document analysis, image understanding or equation rendering
+works unless it has actually been implemented and tested. Work directly
+on the existing Aevyra project, inspect the source before editing, and
+fix the root causes rather than hiding error messages.
+
+IMPLEMENTATION ORDER
+
+First fix AI reliability and equation rendering. Then implement document
+attachments, gallery selection and camera capture. Build and test after
+each stage to reduce regression risk.

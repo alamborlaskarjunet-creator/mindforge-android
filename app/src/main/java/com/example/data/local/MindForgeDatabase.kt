@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SearchHistoryEntry::class,
         FolderEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MindForgeDatabase : RoomDatabase() {
@@ -64,6 +64,15 @@ abstract class MindForgeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from v2 to v3 adding attachment metadata to tutor messages.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tutor_messages ADD COLUMN attachmentsJson TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MindForgeDatabase? = null
 
@@ -74,7 +83,7 @@ abstract class MindForgeDatabase : RoomDatabase() {
                     MindForgeDatabase::class.java,
                     "mindforge_database.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

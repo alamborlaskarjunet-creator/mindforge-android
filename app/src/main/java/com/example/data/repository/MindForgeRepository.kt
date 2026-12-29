@@ -21,6 +21,11 @@ import com.example.data.local.SearchHistoryEntry
 import com.example.data.local.StudyMaterial
 import com.example.data.local.TutorMessage
 import com.example.data.pdf.DocumentImporter
+import com.example.data.tutor.TutorAttachment
+import com.example.data.tutor.TutorAttachmentManager
+import com.example.data.tutor.TutorAttachmentPayload
+import com.example.data.tutor.decodeTutorAttachments
+import com.example.data.tutor.encodeTutorAttachments
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +45,7 @@ class MindForgeRepository(
     private val db: MindForgeDatabase,
     private val importer: DocumentImporter,
     private val aiService: AiStudyService,
+    val tutorAttachments: TutorAttachmentManager? = null,
 ) {
     private val materialDao = db.studyMaterialDao()
     private val noteDao = db.generatedNoteDao()
@@ -187,17 +193,23 @@ class MindForgeRepository(
         return aiService.streamStudyNote(material, pdfBytes, category)
     }
 
+    fun observeTutorHistory(subject: String): Flow<List<TutorMessage>> = tutorDao.observeBySubject(subject)
+
+    suspend fun getTutorHistoryForSubject(subject: String): List<TutorMessage> = tutorDao.getBySubject(subject)
+
     suspend fun saveTutorMessage(
         role: String,
         content: String,
         subject: String,
         level: ExplanationLevel,
+        attachments: List<TutorAttachment> = emptyList(),
     ): Long = tutorDao.insert(
         TutorMessage(
             role = role,
             content = content,
             subject = subject,
             level = level.name,
+            attachmentsJson = encodeTutorAttachments(attachments),
         )
     )
 
@@ -208,7 +220,21 @@ class MindForgeRepository(
         question: String,
         subject: String,
         level: ExplanationLevel,
-    ): Flow<String> = aiService.streamTutorReply(history, question, subject, level)
+        attachments: List<TutorAttachmentPayload> = emptyList(),
+    ): Flow<String> = aiService.streamTutorReply(
+        history = history,
+        question = question,
+        subject = subject,
+        level = level,
+        attachments = attachments,
+    )
+
+    suspend fun clearTutorHistoryForSubject(subject: String) {
+        val existing = tutorDao.getBySubject(subject)
+        val filesToDelete = existing.flatMap { decodeTutorAttachments(it.attachmentsJson) }
+        tutorAttachments?.deleteAttachments(filesToDelete)
+        tutorDao.clearHistoryForSubject(subject)
+    }
 
     suspend fun clearTutorHistory() = tutorDao.clearHistory()
 

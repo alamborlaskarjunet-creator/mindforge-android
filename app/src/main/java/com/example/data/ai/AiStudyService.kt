@@ -8,6 +8,7 @@ import com.example.data.local.QuestionType
 import com.example.data.local.QuizDifficulty
 import com.example.data.local.StudyMaterial
 import com.example.data.local.TutorMessage
+import com.example.data.tutor.TutorAttachmentPayload
 import kotlinx.coroutines.flow.Flow
 
 data class QuizQuestionDraft(
@@ -45,13 +46,14 @@ interface AiStudyService {
     ): Flow<String>
 
     /**
-     * Streams an interactive academic AI Tutor reply with conversation history.
+     * Streams an interactive academic AI Tutor reply with subject-isolated history and optional attachments.
      */
     fun streamTutorReply(
         history: List<TutorMessage>,
         question: String,
         subject: String,
         level: ExplanationLevel,
+        attachments: List<TutorAttachmentPayload> = emptyList(),
     ): Flow<String>
 
     /**

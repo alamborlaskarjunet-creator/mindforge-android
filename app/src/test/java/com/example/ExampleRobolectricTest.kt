@@ -17,8 +17,18 @@ import com.example.data.ai.debugAppCheckToken
 import com.example.data.ai.firebaseConfigDiagnostic
 import com.example.data.ai.friendlyAiError
 import com.example.data.ai.isTransientAiFailure
+import com.example.data.ai.parseCompleteJsonObject
 import com.example.data.ai.resetAppCheckInstallStateForTest
 import com.example.data.ai.rootCauseSummary
+import com.example.data.tutor.TutorAttachment
+import com.example.data.tutor.TutorAttachmentKind
+import com.example.data.tutor.TutorAttachmentPayload
+import com.example.data.tutor.decodeTutorAttachments
+import com.example.data.tutor.encodeTutorAttachments
+import com.example.data.tutor.extractDocxText
+import com.example.ui.components.formatInlineMathToUnicode
+import com.example.ui.components.looksLikeEquation
+import com.example.ui.components.parseMarkdownBlocks
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.FolderEntity
 import com.example.data.local.GeneratedNote
@@ -42,8 +52,12 @@ import com.example.ui.viewmodel.TutorViewModel
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.type.TextPart
 import com.google.firebase.ai.type.UnknownException
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -212,6 +226,7 @@ class ExampleRobolectricTest {
                     question: String,
                     subject: String,
                     level: ExplanationLevel,
+                    attachments: List<TutorAttachmentPayload>,
                 ): Flow<String> = flow {
                     recordedCalls.add(history to question)
                     if (shouldFailNext) throw RuntimeException("Network unavailable")
@@ -419,5 +434,242 @@ class ExampleRobolectricTest {
         assertFalse(active.isSubmitted)
         assertTrue(active.userAnswers.isEmpty())
         assertEquals(0, active.correctCount)
+    }
+
+    @Test
+    fun `migration 2 to 3 preserves existing tutor messages with empty attachments`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_2_3_test_${System.nanoTime()}.db"
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE tutor_messages (" +
+                                "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                                "role TEXT NOT NULL, content TEXT NOT NULL, subject TEXT NOT NULL, " +
+                                "level TEXT NOT NULL, createdAt INTEGER NOT NULL)"
+                        )
+                        db.execSQL(
+                            "INSERT INTO tutor_messages VALUES (1, 'user', 'Explain torque', 'Physics', 'BEGINNER', 12345)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        val rawDb = helper.writableDatabase
+        MindForgeDatabase.MIGRATION_2_3.migrate(rawDb)
+        rawDb.query("SELECT content, subject, attachmentsJson FROM tutor_messages WHERE id = 1").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Explain torque", c.getString(0))
+            assertEquals("Physics", c.getString(1))
+            assertEquals("[]", c.getString(2))
+        }
+        rawDb.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `recitation and json decoding errors are mapped clearly and classified accurately`() {
+        val recitation = RuntimeException("Content generation stopped. Reason: RECITATION")
+        val recitationMsg = friendlyAiError(recitation)
+        assertTrue(recitationMsg.contains("recitation", ignoreCase = true) || recitationMsg.contains("original", ignoreCase = true))
+        assertFalse(isTransientAiFailure(recitation))
+
+        val truncatedJson = wrapUnknown(RuntimeException("Expected end of the object '}', but had EOF instead at path: \$"))
+        val jsonMsg = friendlyAiError(truncatedJson)
+        assertTrue(jsonMsg.contains("interrupted", ignoreCase = true) || jsonMsg.contains("incomplete", ignoreCase = true))
+        assertTrue(isTransientAiFailure(truncatedJson))
+
+        val eofWrapped = wrapUnknown(EOFException("Unexpected EOF"))
+        assertTrue(isTransientAiFailure(eofWrapped))
+
+        val maxTokens = RuntimeException("Response stopped because of MAX_TOKENS")
+        assertTrue(friendlyAiError(maxTokens).contains("length limit", ignoreCase = true))
+    }
+
+    @Test
+    fun `parseCompleteJsonObject accepts valid object and rejects truncated json`() {
+        val valid = parseCompleteJsonObject("""{"title":"Mechanics","nodes":[]}""", "concept map")
+        assertEquals("Mechanics", valid.getString("title"))
+
+        val truncatedFailed = runCatching {
+            parseCompleteJsonObject("""{"title":"Mechanics","nodes":[""", "concept map")
+        }.isFailure
+        assertTrue(truncatedFailed)
+
+        val emptyFailed = runCatching { parseCompleteJsonObject("   ", "quiz") }.isFailure
+        assertTrue(emptyFailed)
+    }
+
+    @Test
+    fun `extractDocxText reads paragraphs and table cells from OOXML zip`() {
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:r><w:t>Newton's Second Law</w:t></w:r></w:p>
+                <w:p><w:r><w:t>F = ma governs acceleration.</w:t></w:r></w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(documentXml.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val extracted = extractDocxText(out.toByteArray())
+        assertTrue(extracted.contains("Newton's Second Law"))
+        assertTrue(extracted.contains("F = ma governs acceleration."))
+    }
+
+    @Test
+    fun `math formatter and markdown block parser render textbook equations without raw delimiters`() {
+        val formattedFrac = formatInlineMathToUnicode("""\frac{a+b}{c}""")
+        assertFalse(formattedFrac.contains("""\frac"""))
+        assertTrue(formattedFrac.contains("/"))
+
+        val formattedRoot = formatInlineMathToUnicode("""x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}""")
+        assertTrue(formattedRoot.contains("±"))
+        assertTrue(formattedRoot.contains("√"))
+        assertTrue(formattedRoot.contains("²"))
+        assertFalse(formattedRoot.contains("""\pm"""))
+
+        val formattedChem = formatInlineMathToUnicode("""\ce{2H2 + O2 -> 2H2O}""")
+        assertTrue(formattedChem.contains("→"))
+        assertTrue(formattedChem.contains("₂"))
+
+        assertTrue(looksLikeEquation("v^2 = u^2 + 2as"))
+        assertTrue(looksLikeEquation("H2 + O2 -> H2O"))
+        assertFalse(looksLikeEquation("val count = items.size; println(count)"))
+
+        val blocks = parseMarkdownBlocks(
+            """
+            # Kinematics
+            $$
+            v = u + at
+            $$
+            ```
+            F = ma
+            ```
+            ```kotlin
+            val x = 42
+            ```
+            """.trimIndent()
+        )
+        assertEquals(2, blocks.count { it.javaClass.simpleName == "DisplayMath" })
+        assertEquals(1, blocks.count { it.javaClass.simpleName == "CodeBlock" })
+    }
+
+    @Test
+    fun `tutor attachment json round trip preserves metadata`() {
+        val items = listOf(
+            TutorAttachment(
+                id = "a1",
+                displayName = "chapter1.pdf",
+                mimeType = "application/pdf",
+                kind = TutorAttachmentKind.PDF,
+                sizeBytes = 204800L,
+                localFilePath = "/tmp/chapter1.pdf",
+                pageCount = 12,
+            ),
+            TutorAttachment(
+                id = "a2",
+                displayName = "board.jpg",
+                mimeType = "image/jpeg",
+                kind = TutorAttachmentKind.IMAGE,
+                sizeBytes = 90112L,
+                localFilePath = "/tmp/board.jpg",
+                fromCamera = true,
+            ),
+        )
+        val decoded = decodeTutorAttachments(encodeTutorAttachments(items))
+        assertEquals(2, decoded.size)
+        assertEquals("chapter1.pdf", decoded[0].displayName)
+        assertEquals(12, decoded[0].pageCount)
+        assertEquals(TutorAttachmentKind.IMAGE, decoded[1].kind)
+        assertTrue(decoded[1].fromCamera)
+    }
+
+    @Test
+    fun `tutor viewmodel strictly isolates conversation histories per subject`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MindForgeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val fakeAi = object : AiStudyService {
+                override fun streamStudyNote(material: StudyMaterial, pdfBytes: ByteArray?, category: NoteCategory): Flow<String> = flow { }
+                override fun streamTutorReply(
+                    history: List<TutorMessage>,
+                    question: String,
+                    subject: String,
+                    level: ExplanationLevel,
+                    attachments: List<TutorAttachmentPayload>,
+                ): Flow<String> = flow {
+                    assertTrue(
+                        "History sent to AI must only belong to $subject",
+                        history.all { it.subject == subject },
+                    )
+                    emit("[$subject] reply to $question")
+                }
+                override suspend fun generateQuiz(
+                    material: StudyMaterial?, pdfBytes: ByteArray?, subject: String,
+                    difficulty: QuizDifficulty, questionCount: Int,
+                    includeMultipleChoice: Boolean, includeTrueFalse: Boolean,
+                ): GeneratedQuizDraft = throw UnsupportedOperationException()
+                override suspend fun generateConceptMap(material: StudyMaterial, pdfBytes: ByteArray?): GeneratedConceptMapDraft =
+                    throw UnsupportedOperationException()
+            }
+            val repo = MindForgeRepository(db, DocumentImporter(context), fakeAi)
+            val vm = TutorViewModel(repo, PreferencesStore(context))
+            val collectJob = launch { vm.messages.collect { } }
+
+            fun awaitIdle() {
+                repeat(80) {
+                    advanceUntilIdle()
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    if (!vm.uiState.value.isResponding) return
+                    Thread.sleep(25)
+                }
+            }
+
+            vm.setSubject("Physics")
+            awaitIdle()
+            vm.sendQuestion("What is velocity?")
+            awaitIdle()
+
+            vm.setSubject("Chemistry")
+            advanceUntilIdle()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals(0, repo.getTutorHistoryForSubject("Chemistry").size)
+            vm.sendQuestion("What is molarity?")
+            awaitIdle()
+
+            assertEquals(2, repo.getTutorHistoryForSubject("Physics").size)
+            assertEquals(2, repo.getTutorHistoryForSubject("Chemistry").size)
+
+            // Clearing Chemistry must NOT affect Physics
+            vm.clearConversation()
+            repeat(20) {
+                advanceUntilIdle()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(15)
+            }
+            assertEquals(0, repo.getTutorHistoryForSubject("Chemistry").size)
+            assertEquals(2, repo.getTutorHistoryForSubject("Physics").size)
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+            db.close()
+        }
     }
 }

@@ -1,5 +1,15 @@
 package com.example.ui.screens.tutor
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,14 +36,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
-import android.widget.Toast
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
@@ -43,6 +60,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,19 +85,25 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.BuildConfig
 import com.example.MindForgeSubjects
 import com.example.R
 import com.example.data.ai.AppCheckProviderInstaller
 import com.example.data.export.DocumentExporter
-import kotlinx.coroutines.delay
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.TutorMessage
+import com.example.data.tutor.TutorAttachment
+import com.example.data.tutor.TutorAttachmentKind
+import com.example.data.tutor.TutorAttachmentManager
+import com.example.data.tutor.decodeTutorAttachments
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.FormattedStudyText
 import com.example.ui.components.SubjectTag
@@ -88,16 +112,48 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.MindForgeTokens
 import com.example.ui.theme.NeuralViolet
 import com.example.ui.viewmodel.TutorViewModel
+import kotlinx.coroutines.delay
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val QUICK_PROMPTS = listOf(
-    "Explain Newton's 2nd Law step by step with an example",
-    "What is the intuition behind eigenvalues and eigenvectors?",
-    "Break down Le Chatelier's principle in simple terms",
-    "How does Big-O notation compare O(n log n) vs O(n²)?",
+private val SUPPORTED_DOCUMENT_MIMES = arrayOf(
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "image/*",
 )
+
+private fun quickPromptsForSubject(subject: String): List<String> = when (subject.lowercase()) {
+    "physics" -> listOf(
+        "Derive the kinematic equation v² = u² + 2as step by step",
+        "Explain Newton's 2nd Law with a worked inclined-plane problem",
+        "Compare kinetic energy and momentum using clear examples",
+    )
+    "mathematics", "math" -> listOf(
+        "Solve 2x² - 5x - 3 = 0 using the quadratic formula",
+        "Give the intuition behind eigenvalues and eigenvectors",
+        "Integrate ∫ x·eˣ dx step by step using integration by parts",
+    )
+    "chemistry" -> listOf(
+        "Break down Le Chatelier's principle with an equilibrium example",
+        "Balance Fe + O₂ → Fe₂O₃ and explain the oxidation states",
+        "Calculate the pH of a 0.01 M HCl solution step by step",
+    )
+    "computer science" -> listOf(
+        "Compare O(n log n) vs O(n²) sorting with practical examples",
+        "Explain dynamic programming using Fibonacci memoization",
+        "Walk through Dijkstra's shortest path algorithm intuitively",
+    )
+    else -> listOf(
+        "Summarize the core principles of $subject with a concrete example",
+        "Walk me through a practice problem in $subject step by step",
+        "Explain the most common misconception in $subject",
+    )
+}
 
 @Composable
 fun AiTutorScreen(
@@ -111,10 +167,85 @@ fun AiTutorScreen(
     val haptic = LocalHapticFeedback.current
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val pendingAttachments = uiState.activePendingAttachments
+    val showStreaming = uiState.isStreamingForCurrentSubject
+
     var showClearDialog by remember { mutableStateOf(false) }
     var debugTokenCopied by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var retakeAttachmentId by remember { mutableStateOf<String?>(null) }
+
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachmentsFromUris(uris, fromCamera = false)
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(
+            maxItems = TutorAttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE,
+        ),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachmentsFromUris(uris, fromCamera = false)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        val file = pendingCameraFile
+        val replaceId = retakeAttachmentId
+        pendingCameraUri = null
+        pendingCameraFile = null
+        retakeAttachmentId = null
+        if (success && uri != null) {
+            viewModel.importCameraCapture(uri = uri, tempFile = file, replaceAttachmentId = replaceId)
+        } else {
+            viewModel.discardTempCameraFile(file)
+        }
+    }
+
+    fun launchCamera(replaceId: String? = null) {
+        val target = viewModel.createCameraCaptureUri() ?: return
+        pendingCameraUri = target.first
+        pendingCameraFile = target.second
+        retakeAttachmentId = replaceId
+        cameraLauncher.launch(target.first)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchCamera(retakeAttachmentId)
+        } else {
+            retakeAttachmentId = null
+            Toast.makeText(
+                context,
+                "Camera permission is needed to photograph problems. You can still attach photos from your gallery.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    fun requestCameraOrLaunch(replaceId: String? = null) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            launchCamera(replaceId)
+        } else {
+            retakeAttachmentId = replaceId
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     LaunchedEffect(debugTokenCopied) {
         if (debugTokenCopied) {
@@ -123,12 +254,17 @@ fun AiTutorScreen(
         }
     }
 
-    LaunchedEffect(messages.size, uiState.isResponding) {
-        val totalItems = messages.size + if (uiState.isResponding) 1 else 0
+    LaunchedEffect(messages.size, showStreaming, uiState.subject) {
+        val totalItems = messages.size + if (showStreaming) 1 else 0
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
         }
     }
+
+    val quickPrompts = remember(uiState.subject) { quickPromptsForSubject(uiState.subject) }
+    val canSend = (uiState.draftText.isNotBlank() || pendingAttachments.isNotEmpty()) &&
+        !uiState.isProcessingAttachment &&
+        !uiState.isResponding
 
     Column(
         modifier = modifier
@@ -193,7 +329,7 @@ fun AiTutorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteSweep,
-                            contentDescription = "Clear chat history",
+                            contentDescription = "Clear ${uiState.subject} chat history",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -255,7 +391,7 @@ fun AiTutorScreen(
                 }
             }
 
-            // Explanation Level Selector (scroll-safe on narrow devices)
+            // Explanation Level Selector
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -269,7 +405,7 @@ fun AiTutorScreen(
                 }
             }
 
-            // Horizontally scrollable Subject Selector
+            // Horizontally scrollable Subject Selector (strictly isolated histories per subject)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -289,8 +425,8 @@ fun AiTutorScreen(
                     onClick = {
                         val token = AppCheckProviderInstaller.currentDebugToken(context)
                         if (token != null) {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("App Check Debug Token", token))
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", token))
                             debugTokenCopied = true
                             Toast.makeText(
                                 context,
@@ -337,7 +473,9 @@ fun AiTutorScreen(
                 if (uiState.lastFailedQuestion != null) {
                     TextButton(
                         onClick = viewModel::retryLastFailed,
-                        modifier = Modifier.align(Alignment.End).testTag("tutor_retry_button"),
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("tutor_retry_button"),
                     ) {
                         Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(4.dp))
@@ -347,8 +485,8 @@ fun AiTutorScreen(
             }
         }
 
-        // Conversation Area — takes all remaining vertical space
-        if (messages.isEmpty() && !uiState.isResponding) {
+        // Conversation Area — isolated per active subject
+        if (messages.isEmpty() && !showStreaming) {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -373,20 +511,20 @@ fun AiTutorScreen(
                 }
                 item {
                     Text(
-                        text = "Ask anything academic",
+                        text = "${uiState.subject} Tutor",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Step-by-step derivations, plain-language intuition, and worked examples adapted to your level.",
+                        text = "Ask a question, attach PDFs, notes, or DOCX files, or snap a photo of a textbook problem.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
                 }
-                items(QUICK_PROMPTS) { prompt ->
+                items(quickPrompts) { prompt ->
                     Surface(
                         onClick = { viewModel.sendQuestion(prompt) },
                         shape = RoundedCornerShape(14.dp),
@@ -430,7 +568,7 @@ fun AiTutorScreen(
                         onRetryUser = { viewModel.retryUnansweredUserMessage(msg) },
                     )
                 }
-                if (uiState.isResponding) {
+                if (showStreaming) {
                     item(key = "streaming_bubble") {
                         StreamingBubble(text = uiState.streamingReply)
                     }
@@ -438,86 +576,235 @@ fun AiTutorScreen(
             }
         }
 
-        // Composer Bar — always visible above keyboard & bottom nav
+        // Composer Bar with Pending Attachment Previews + File / Gallery / Camera Controls
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
             border = BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.5f)),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                OutlinedTextField(
-                    value = uiState.draftText,
-                    onValueChange = viewModel::updateDraft,
-                    placeholder = { Text("Ask a question or paste a formula…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(18.dp),
-                    trailingIcon = {
-                        if (uiState.draftText.isNotEmpty()) {
-                            IconButton(onClick = viewModel::clearDraft) {
-                                Icon(Icons.Outlined.Clear, contentDescription = "Clear draft", modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            IconButton(onClick = {
-                                val pasted = DocumentExporter.readFromClipboard(context)
-                                if (pasted != null) viewModel.updateDraft(pasted)
-                            }) {
-                                Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard", modifier = Modifier.size(18.dp))
+                if (uiState.attachmentError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = uiState.attachmentError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = viewModel::clearAttachmentError,
+                                modifier = Modifier.testTag("tutor_dismiss_attachment_error"),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Dismiss attachment error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tutor_question_input"),
-                )
-                if (uiState.isResponding) {
-                    IconButton(
-                        onClick = viewModel::cancelResponse,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.errorContainer)
-                            .testTag("tutor_stop_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop generating",
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                    }
+                }
+
+                if (uiState.isProcessingAttachment) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "Preparing attachment locally (not uploaded until you tap Send)…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                } else {
-                    IconButton(
-                        onClick = {
-                            if (uiState.draftText.isNotBlank()) {
-                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                viewModel.sendQuestion(uiState.draftText)
-                            }
-                        },
-                        enabled = uiState.draftText.isNotBlank(),
+                }
+
+                if (pendingAttachments.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (uiState.draftText.isNotBlank()) Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))
-                                else Brush.linearGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                    )
-                                )
+                            .fillMaxWidth()
+                            .testTag("tutor_pending_attachments"),
+                    ) {
+                        items(pendingAttachments, key = { it.id }) { att ->
+                            PendingAttachmentChip(
+                                attachment = att,
+                                onRemove = { viewModel.removePendingAttachment(att.id) },
+                                onRetake = if (att.fromCamera) {
+                                    { requestCameraOrLaunch(replaceId = att.id) }
+                                } else null,
                             )
-                            .testTag("tutor_send_button"),
+                        }
+                    }
+                }
+
+                // Compact media / file toolbar (48.dp touch targets, zero broad storage permissions)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = { filePickerLauncher.launch(SUPPORTED_DOCUMENT_MIMES) },
+                        enabled = !uiState.isProcessingAttachment &&
+                            pendingAttachments.size < TutorAttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tutor_attach_file_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send question",
-                            tint = Color.White,
+                            imageVector = Icons.Outlined.AttachFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text("File", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = {
+                            galleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !uiState.isProcessingAttachment &&
+                            pendingAttachments.size < TutorAttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tutor_gallery_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Photos", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = { requestCameraOrLaunch() },
+                        enabled = !uiState.isProcessingAttachment &&
+                            pendingAttachments.size < TutorAttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tutor_camera_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Camera", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (pendingAttachments.isNotEmpty()) {
+                        Text(
+                            text = "${pendingAttachments.size}/${TutorAttachmentManager.MAX_ATTACHMENTS_PER_MESSAGE}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+
+                // Message Input & Send / Stop
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = uiState.draftText,
+                        onValueChange = viewModel::updateDraft,
+                        placeholder = {
+                            Text(
+                                text = if (pendingAttachments.isNotEmpty()) {
+                                    "Ask about your attachment…"
+                                } else {
+                                    "Ask a question or paste a formula…"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(18.dp),
+                        trailingIcon = {
+                            if (uiState.draftText.isNotEmpty()) {
+                                IconButton(onClick = viewModel::clearDraft) {
+                                    Icon(Icons.Outlined.Clear, contentDescription = "Clear draft", modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                IconButton(onClick = {
+                                    val pasted = DocumentExporter.readFromClipboard(context)
+                                    if (pasted != null) viewModel.updateDraft(pasted)
+                                }) {
+                                    Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tutor_question_input"),
+                    )
+                    if (uiState.isResponding) {
+                        IconButton(
+                            onClick = viewModel::cancelResponse,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .testTag("tutor_stop_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop generating",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                if (canSend) {
+                                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.sendQuestion(uiState.draftText)
+                                }
+                            },
+                            enabled = canSend,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (canSend) Brush.linearGradient(listOf(ElectricBlue, NeuralViolet))
+                                    else Brush.linearGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                        )
+                                    )
+                                )
+                                .testTag("tutor_send_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send question",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -527,8 +814,10 @@ fun AiTutorScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear tutor history?") },
-            text = { Text("This deletes your locally saved Aevyra AI Tutor conversation messages.") },
+            title = { Text("Clear ${uiState.subject} history?") },
+            text = {
+                Text("This deletes only your saved ${uiState.subject} messages and attached files. Other subjects remain untouched.")
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -547,6 +836,99 @@ fun AiTutorScreen(
 }
 
 @Composable
+private fun PendingAttachmentChip(
+    attachment: TutorAttachment,
+    onRemove: () -> Unit,
+    onRetake: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MindForgeTokens.colors.cardBorder.copy(alpha = 0.8f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (attachment.kind == TutorAttachmentKind.IMAGE) {
+                AsyncImage(
+                    model = remember(attachment.localFilePath) {
+                        ImageRequest.Builder(context)
+                            .data(File(attachment.localFilePath))
+                            .size(160)
+                            .crossfade(true)
+                            .build()
+                    },
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                val (icon, tint) = when (attachment.kind) {
+                    TutorAttachmentKind.PDF -> Icons.Outlined.PictureAsPdf to Color(0xFFEF5350)
+                    TutorAttachmentKind.DOCX -> Icons.AutoMirrored.Outlined.Article to ElectricBlue
+                    TutorAttachmentKind.TEXT -> Icons.Outlined.Description to CyanSpark
+                    TutorAttachmentKind.IMAGE -> Icons.Outlined.PhotoLibrary to CyanSpark
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                }
+            }
+            Column(modifier = Modifier.widthIn(max = 140.dp)) {
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = attachment.badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onRetake != null) {
+                IconButton(
+                    onClick = onRetake,
+                    modifier = Modifier.testTag("tutor_retake_camera_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CameraAlt,
+                        contentDescription = "Retake photo",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("tutor_remove_attachment_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Remove ${attachment.displayName}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatBubble(
     message: TutorMessage,
     timestamp: String,
@@ -557,7 +939,10 @@ private fun ChatBubble(
     onRegenerate: () -> Unit,
     onRetryUser: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isUser = message.role == "user"
+    val attachments = remember(message.attachmentsJson) { decodeTutorAttachments(message.attachmentsJson) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
@@ -632,6 +1017,68 @@ private fun ChatBubble(
                         }
                     }
                 } else {
+                    if (attachments.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            attachments.forEach { att ->
+                                val file = remember(att.localFilePath) { File(att.localFilePath) }
+                                if (att.kind == TutorAttachmentKind.IMAGE && file.exists()) {
+                                    AsyncImage(
+                                        model = remember(att.localFilePath) {
+                                            ImageRequest.Builder(context)
+                                                .data(file)
+                                                .size(480)
+                                                .crossfade(true)
+                                                .build()
+                                        },
+                                        contentDescription = att.displayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 180.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                    )
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = when (att.kind) {
+                                                    TutorAttachmentKind.PDF -> Icons.Outlined.PictureAsPdf
+                                                    TutorAttachmentKind.DOCX -> Icons.AutoMirrored.Outlined.Article
+                                                    TutorAttachmentKind.TEXT -> Icons.Outlined.Description
+                                                    TutorAttachmentKind.IMAGE -> Icons.Outlined.PhotoLibrary
+                                                },
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = att.displayName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = att.badgeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     SelectionContainer {
                         Text(
                             text = message.content,
