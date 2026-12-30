@@ -1,9 +1,6 @@
 package com.example.ui.screens.tutor
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
@@ -52,7 +49,6 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Stop
@@ -63,7 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -96,14 +91,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.BuildConfig
 import com.example.MindForgeSubjects
 import com.example.R
-import com.example.data.ai.AppCheckProviderInstaller
-import com.example.data.ai.AppCheckStatus
-import com.example.data.ai.appCheckStatus
-import com.example.data.ai.debugAppCheckFingerprint
-import com.example.data.ai.refreshAppCheckToken
 import com.example.data.export.DocumentExporter
 import com.example.data.local.ExplanationLevel
 import com.example.data.local.TutorMessage
@@ -119,7 +108,6 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.MindForgeTokens
 import com.example.ui.theme.NeuralViolet
 import com.example.ui.viewmodel.TutorViewModel
-import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -174,12 +162,10 @@ fun AiTutorScreen(
     val haptic = LocalHapticFeedback.current
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val acStatus by appCheckStatus.collectAsStateWithLifecycle()
     val pendingAttachments = uiState.activePendingAttachments
     val showStreaming = uiState.isStreamingForCurrentSubject
 
     var showClearDialog by remember { mutableStateOf(false) }
-    var debugTokenCopied by remember { mutableStateOf(false) }
     // Persist camera capture targets across Activity recreation on low/mid-RAM phones.
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -254,13 +240,6 @@ fun AiTutorScreen(
         } else {
             retakeAttachmentId = replaceId
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    LaunchedEffect(debugTokenCopied) {
-        if (debugTokenCopied) {
-            delay(2500)
-            debugTokenCopied = false
         }
     }
 
@@ -427,86 +406,6 @@ fun AiTutorScreen(
                         onClick = { viewModel.setSubject(subj) },
                         label = { Text(subj, maxLines = 1) },
                     )
-                }
-            }
-
-            if (BuildConfig.DEBUG) {
-                val fingerprint = remember(acStatus, debugTokenCopied) { debugAppCheckFingerprint(context) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val token = AppCheckProviderInstaller.currentDebugToken(context)
-                            if (token != null) {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", token))
-                                debugTokenCopied = true
-                                Toast.makeText(
-                                    context,
-                                    "App Check debug token copied! Register it in Firebase Console → App Check → Manage debug tokens.",
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Firebase is not initialized yet. Check google-services.json and restart.",
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tutor_copy_debug_token_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (debugTokenCopied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (debugTokenCopied) "Debug Token Copied" else "Copy App Check Debug Token",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        val statusText = when (val st = acStatus) {
-                            AppCheckStatus.Initializing -> "App Check (Debug • ${fingerprint ?: "…"}): verifying…"
-                            is AppCheckStatus.Ready -> "App Check (${st.provider} • ${fingerprint ?: "—"}): token ready ✓"
-                            is AppCheckStatus.Failed -> "App Check (${st.provider} • ${fingerprint ?: "—"}): failed — register token"
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when (acStatus) {
-                                is AppCheckStatus.Ready -> CyanSpark
-                                is AppCheckStatus.Failed -> MaterialTheme.colorScheme.error
-                                AppCheckStatus.Initializing -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = { refreshAppCheckToken(context, forceRefresh = true) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("tutor_verify_appcheck_button"),
-                        ) {
-                            Text("Verify", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
                 }
             }
         }
