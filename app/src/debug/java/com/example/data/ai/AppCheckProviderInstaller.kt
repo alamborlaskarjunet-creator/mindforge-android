@@ -6,11 +6,19 @@ import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
+import java.util.UUID
 
 /**
  * Debug-only Firebase App Check installer.
  * Lives exclusively in the debug source set so firebase-appcheck-debug and debug token
  * diagnostics are never compiled into release APKs.
+ *
+ * CRITICAL RACE FIX:
+ * DebugAppCheckProvider reads SharedPreferences asynchronously on a background thread during
+ * construction and generates a UUID with `.apply()` if empty. By generating and synchronously
+ * committing the secret under `secretLock` BEFORE calling `installAppCheckProviderFactory(...)`,
+ * DebugAppCheckProvider and the in-app Copy button are mathematically guaranteed to share the
+ * exact same debug secret on every launch.
  */
 internal object AppCheckProviderInstaller {
     private const val TAG = "AppCheckInit"
@@ -18,67 +26,105 @@ internal object AppCheckProviderInstaller {
     private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
     private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 
+    private val secretLock = Any()
+
     fun install(app: FirebaseApp, appContext: Context, intent: Intent?): String {
-        val prefs = debugPrefs(appContext, app)
-        val intentToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
-        if (!intentToken.isNullOrEmpty()) {
-            // Synchronous commit() avoids races with DebugAppCheckProviderFactory initialization.
-            prefs.edit()
-                .putString(DEBUG_SECRET_KEY, intentToken)
-                .commit()
-            Log.i(TAG, "Debug App Check secret applied from launch Intent extra.")
-        }
+        val intentToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()?.takeIf { it.isNotEmpty() }
+        val activeSecret = ensurePersistedDebugSecret(
+            appContext = appContext,
+            app = app,
+            overrideToken = intentToken,
+        )
+        Log.i(
+            TAG,
+            "Debug secret ready before provider install " +
+                "(source=${if (intentToken != null) "intent" else "store"}, fingerprint=${maskSecretFingerprint(activeSecret)})."
+        )
 
         val appCheck = FirebaseAppCheck.getInstance(app)
         appCheck.installAppCheckProviderFactory(
             DebugAppCheckProviderFactory.getInstance()
         )
+        appCheck.setTokenAutoRefreshEnabled(true)
         Log.i(
             TAG,
-            "DebugAppCheckProviderFactory installed for project '${app.options.projectId}'. " +
-                "Check Logcat tags '$TAG' and 'DebugAppCheckProvider' if token registration is needed."
+            "DebugAppCheckProviderFactory installed for project '${app.options.projectId}' " +
+                "(app='${app.name}', package='${appContext.packageName}')."
         )
 
-        // Probe token acquisition asynchronously without blocking app startup.
-        appCheck.getAppCheckToken(false)
+        probeToken(app = app, appContext = appContext, forceRefresh = false)
+        return "Debug"
+    }
+
+    fun probeToken(app: FirebaseApp, appContext: Context, forceRefresh: Boolean) {
+        val fingerprint = synchronized(secretLock) {
+            debugPrefs(appContext, app).getString(DEBUG_SECRET_KEY, null)?.let(::maskSecretFingerprint) ?: "<none>"
+        }
+        val appCheck = FirebaseAppCheck.getInstance(app)
+        appCheck.getAppCheckToken(forceRefresh)
             .addOnSuccessListener { token ->
                 val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-                Log.i(TAG, "App Check debug token acquired (expires in ${remainingSec}s).")
-                updateAppCheckStatus(AppCheckStatus.Ready(provider = "Debug"))
+                Log.i(
+                    TAG,
+                    "App Check debug token acquired (fingerprint=$fingerprint, forceRefresh=$forceRefresh, expiresIn=${remainingSec}s)."
+                )
+                updateAppCheckStatus(AppCheckStatus.Ready(provider = "Debug", expiresInSeconds = remainingSec))
             }
             .addOnFailureListener { error ->
-                val storedSecret = prefs.getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
-                val hint = if (storedSecret != null) {
-                    "Register this device's debug token in Firebase Console → App Check → Apps → Manage debug tokens: $storedSecret"
-                } else {
-                    "Run `adb logcat -s AppCheckInit DebugAppCheckProvider` and register the printed debug token in Firebase Console → App Check → Apps → Manage debug tokens."
-                }
+                val reason = error.message?.take(200) ?: error.javaClass.simpleName
                 Log.e(
                     TAG,
-                    "App Check debug token exchange failed (${error.message}). $hint",
-                    error,
+                    "App Check debug token exchange failed (fingerprint=$fingerprint, forceRefresh=$forceRefresh, " +
+                        "type=${error.javaClass.simpleName}): $reason. " +
+                        "Verify this device's copied debug token is registered in Firebase Console → App Check → Apps → Manage debug tokens."
                 )
                 updateAppCheckStatus(
                     AppCheckStatus.Failed(
                         provider = "Debug",
-                        reason = error.message ?: "Debug token exchange failed",
+                        reason = reason,
                     )
                 )
             }
-        return "Debug"
     }
 
     fun currentDebugToken(context: Context): String? {
         val app = ensureFirebaseApp(context) ?: return null
-        val prefs = debugPrefs(context.applicationContext, app)
-        val existing = prefs.getString(DEBUG_SECRET_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
-        if (existing != null) return existing
+        return ensurePersistedDebugSecret(
+            appContext = context.applicationContext,
+            app = app,
+            overrideToken = null,
+        )
+    }
 
-        // Generate and persist synchronously so the user can copy/register a valid secret
-        // even before DebugAppCheckProvider completes its first token exchange.
-        val generated = java.util.UUID.randomUUID().toString()
-        prefs.edit().putString(DEBUG_SECRET_KEY, generated).commit()
-        Log.i(TAG, "Generated and stored App Check debug secret for project '${app.options.projectId}'.")
+    private fun ensurePersistedDebugSecret(
+        appContext: Context,
+        app: FirebaseApp,
+        overrideToken: String?,
+    ): String = synchronized(secretLock) {
+        val prefs = debugPrefs(appContext, app)
+        if (!overrideToken.isNullOrEmpty()) {
+            val committed = prefs.edit().putString(DEBUG_SECRET_KEY, overrideToken).commit()
+            if (!committed) {
+                Log.w(TAG, "SharedPreferences commit() returned false when saving launch debug secret.")
+            }
+            return overrideToken
+        }
+
+        val existing = prefs.getString(DEBUG_SECRET_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+        if (existing != null) {
+            return existing
+        }
+
+        val generated = UUID.randomUUID().toString()
+        val committed = prefs.edit().putString(DEBUG_SECRET_KEY, generated).commit()
+        if (!committed) {
+            Log.w(TAG, "SharedPreferences commit() returned false when saving generated debug secret.")
+        }
+        Log.i(
+            TAG,
+            "Generated and committed new App Check debug secret for project '${app.options.projectId}' " +
+                "(fingerprint=${maskSecretFingerprint(generated)})."
+        )
         return generated
     }
 

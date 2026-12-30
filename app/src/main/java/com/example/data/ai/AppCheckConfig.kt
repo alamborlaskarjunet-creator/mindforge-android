@@ -12,7 +12,7 @@ private const val TAG = "AppCheckInit"
 
 sealed interface AppCheckStatus {
     data object Initializing : AppCheckStatus
-    data class Ready(val provider: String) : AppCheckStatus
+    data class Ready(val provider: String, val expiresInSeconds: Long? = null) : AppCheckStatus
     data class Failed(val provider: String, val reason: String) : AppCheckStatus
 }
 
@@ -25,17 +25,35 @@ internal fun updateAppCheckStatus(status: AppCheckStatus) {
 
 @Volatile
 private var installedAppName: String? = null
+@Volatile
+private var installedProviderName: String? = null
+@Volatile
+private var installCallCount: Int = 0
 private val installLock = Any()
+
+internal fun currentInstalledProviderName(): String? = installedProviderName
+internal fun currentInstallCallCount(): Int = installCallCount
+
+/**
+ * Returns a safe, non-sensitive fingerprint of a secret (e.g. "3f9a…c12d").
+ * Never logs or exposes full debug tokens, JWTs, or API keys.
+ */
+internal fun maskSecretFingerprint(secret: String?): String {
+    val s = secret?.trim().orEmpty()
+    if (s.isEmpty()) return "<none>"
+    if (s.length <= 8) return "****"
+    return "${s.take(4)}…${s.takeLast(4)}"
+}
 
 /**
  * Safely checks whether FirebaseApp is initialized and attempts initialization if needed.
- * Returns null instead of throwing IllegalStateException if google-services config is missing.
+ * Always prefers the DEFAULT app instance so Firebase AI Logic and App Check share one app.
  */
 fun ensureFirebaseApp(context: Context): FirebaseApp? {
     val appCtx = context.applicationContext
     val existing = FirebaseApp.getApps(appCtx)
     if (existing.isNotEmpty()) {
-        return existing.first()
+        return existing.firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME } ?: existing.first()
     }
     return try {
         FirebaseApp.initializeApp(appCtx)
@@ -75,9 +93,8 @@ fun firebaseConfigDiagnostic(context: Context): String? {
  * - Debug builds: DebugAppCheckProviderFactory (src/debug)
  * - Release builds: PlayIntegrityAppCheckProviderFactory (src/release)
  *
- * Replay protection note: Firebase.ai defaults to standard cached App Check tokens
- * (`useLimitedUseAppCheckTokens = false`). If replay protection is enabled for Firebase AI
- * Logic in Firebase Console, pass `useLimitedUseAppCheckTokens = true` to `Firebase.ai(...)`.
+ * Synchronously persists the debug secret under a lock BEFORE installing the debug provider
+ * factory so DebugAppCheckProvider and the in-app Copy button always use the exact same secret.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     synchronized(installLock) {
@@ -95,10 +112,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 return
             }
 
-            AppCheckProviderInstaller.install(app, appCtx, intent)
+            Log.i(
+                TAG,
+                "Initializing App Check for package='${appCtx.packageName}', " +
+                    "appName='${app.name}', projectId='${app.options.projectId}', " +
+                    "appId='${maskSecretFingerprint(app.options.applicationId)}'."
+            )
+
+            val providerName = AppCheckProviderInstaller.install(app, appCtx, intent)
             installedAppName = app.name
+            installedProviderName = providerName
+            installCallCount += 1
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize Firebase App Check", e)
+            Log.e(TAG, "Failed to initialize Firebase App Check (${e.javaClass.simpleName}).", e)
             updateAppCheckStatus(
                 AppCheckStatus.Failed(
                     provider = "Unknown",
@@ -110,14 +136,31 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 }
 
 /**
- * Returns the runtime-generated App Check debug secret in debug builds only,
- * or null in release builds or if no debug secret exists yet. Never hardcoded.
+ * Triggers a non-blocking App Check token acquisition/refresh probe (e.g. after registering
+ * a debug token in Firebase Console without force-stopping the app).
+ */
+fun refreshAppCheckToken(context: Context, forceRefresh: Boolean = true) {
+    val appCtx = context.applicationContext
+    configureAppCheck(appCtx, null)
+    val app = ensureFirebaseApp(appCtx) ?: return
+    updateAppCheckStatus(AppCheckStatus.Initializing)
+    AppCheckProviderInstaller.probeToken(app, appCtx, forceRefresh)
+}
+
+/**
+ * Returns the active App Check debug secret in debug builds only (guaranteed to match the
+ * secret read by DebugAppCheckProvider), or null in release builds. Never hardcoded.
  */
 fun debugAppCheckToken(context: Context): String? = AppCheckProviderInstaller.currentDebugToken(context)
+
+internal fun debugAppCheckFingerprint(context: Context): String? =
+    AppCheckProviderInstaller.currentDebugToken(context)?.let(::maskSecretFingerprint)
 
 internal fun resetAppCheckInstallStateForTest() {
     synchronized(installLock) {
         installedAppName = null
+        installedProviderName = null
+        installCallCount = 0
         _appCheckStatus.value = AppCheckStatus.Initializing
     }
 }

@@ -19,24 +19,47 @@ internal object AppCheckProviderInstaller {
         appCheck.installAppCheckProviderFactory(
             PlayIntegrityAppCheckProviderFactory.getInstance()
         )
-        Log.i(TAG, "PlayIntegrityAppCheckProviderFactory installed for project '${app.options.projectId}'.")
+        appCheck.setTokenAutoRefreshEnabled(true)
+        Log.i(
+            TAG,
+            "PlayIntegrityAppCheckProviderFactory installed for project '${app.options.projectId}' " +
+                "(app='${app.name}', package='${appContext.packageName}')."
+        )
 
-        appCheck.getAppCheckToken(false)
+        probeToken(app = app, appContext = appContext, forceRefresh = false)
+        return "PlayIntegrity"
+    }
+
+    fun probeToken(app: FirebaseApp, appContext: Context, forceRefresh: Boolean) {
+        val appCheck = FirebaseAppCheck.getInstance(app)
+        appCheck.getAppCheckToken(forceRefresh)
             .addOnSuccessListener { token ->
                 val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-                Log.i(TAG, "App Check Play Integrity token acquired (expires in ${remainingSec}s).")
-                updateAppCheckStatus(AppCheckStatus.Ready(provider = "PlayIntegrity"))
-            }
-            .addOnFailureListener { error ->
-                Log.e(TAG, "App Check Play Integrity token exchange failed (${error.message}).", error)
+                Log.i(
+                    TAG,
+                    "App Check Play Integrity token acquired (forceRefresh=$forceRefresh, expiresIn=${remainingSec}s)."
+                )
                 updateAppCheckStatus(
-                    AppCheckStatus.Failed(
+                    AppCheckStatus.Ready(
                         provider = "PlayIntegrity",
-                        reason = error.message ?: "Play Integrity attestation failed",
+                        expiresInSeconds = remainingSec,
                     )
                 )
             }
-        return "PlayIntegrity"
+            .addOnFailureListener { error ->
+                val reason = error.message?.take(200) ?: error.javaClass.simpleName
+                Log.e(
+                    TAG,
+                    "App Check Play Integrity token exchange failed (forceRefresh=$forceRefresh, " +
+                        "type=${error.javaClass.simpleName}): $reason"
+                )
+                updateAppCheckStatus(
+                    AppCheckStatus.Failed(
+                        provider = "PlayIntegrity",
+                        reason = reason,
+                    )
+                )
+            }
     }
 
     fun currentDebugToken(context: Context): String? = null

@@ -44,6 +44,7 @@ data class TutorUiState(
     val streamingReply: String = "",
     val error: String? = null,
     val lastFailedQuestion: String? = null,
+    val lastFailedAttachments: List<TutorAttachment> = emptyList(),
     val pendingAttachmentsBySubject: Map<String, List<TutorAttachment>> = emptyMap(),
     val isProcessingAttachment: Boolean = false,
     val attachmentError: String? = null,
@@ -142,6 +143,11 @@ class TutorViewModel(
         viewModelScope.launch {
             repository.tutorAttachments?.deleteTempCameraFile(file)
         }
+    }
+
+    fun tryPersistReadPermission(uris: List<Uri>) {
+        val manager = repository.tutorAttachments ?: return
+        uris.forEach { manager.tryTakePersistableReadPermission(it) }
     }
 
     fun addAttachmentsFromUris(uris: List<Uri>, fromCamera: Boolean = false) {
@@ -324,6 +330,7 @@ class TutorViewModel(
                 streamingReply = "",
                 error = null,
                 lastFailedQuestion = null,
+                lastFailedAttachments = emptyList(),
             )
         }
 
@@ -388,6 +395,7 @@ class TutorViewModel(
                             streamingReply = "",
                             error = "AI Tutor returned an empty reply. Please retry.",
                             lastFailedQuestion = question,
+                            lastFailedAttachments = attachmentsToSend,
                         )
                     }
                 }
@@ -400,6 +408,7 @@ class TutorViewModel(
                         streamingReply = "",
                         error = friendlyAiError(e),
                         lastFailedQuestion = question,
+                        lastFailedAttachments = attachmentsToSend,
                     )
                 }
             } catch (e: CancellationException) {
@@ -420,6 +429,7 @@ class TutorViewModel(
                         streamingReply = "",
                         error = friendlyAiError(e),
                         lastFailedQuestion = question,
+                        lastFailedAttachments = attachmentsToSend,
                     )
                 }
             }
@@ -429,7 +439,8 @@ class TutorViewModel(
     fun retryLastFailed() {
         val lastUser = messages.value.lastOrNull()?.takeIf { it.role == "user" }
         val failed = _uiState.value.lastFailedQuestion ?: lastUser?.content ?: return
-        val attachments = lastUser?.let { decodeTutorAttachments(it.attachmentsJson) }.orEmpty()
+        val fromDb = lastUser?.let { decodeTutorAttachments(it.attachmentsJson) }.orEmpty()
+        val attachments = if (fromDb.isNotEmpty()) fromDb else _uiState.value.lastFailedAttachments
         sendQuestion(
             rawQuestion = failed,
             saveUserMessage = false,
@@ -520,6 +531,7 @@ class TutorViewModel(
                             streamingReply = "",
                             error = "AI Tutor returned an empty reply. Please retry.",
                             lastFailedQuestion = precedingUser.content,
+                            lastFailedAttachments = savedAttachments,
                         )
                     }
                 }
@@ -532,6 +544,7 @@ class TutorViewModel(
                         streamingReply = "",
                         error = friendlyAiError(e),
                         lastFailedQuestion = precedingUser.content,
+                        lastFailedAttachments = savedAttachments,
                     )
                 }
             } catch (e: CancellationException) {
@@ -552,6 +565,7 @@ class TutorViewModel(
                         streamingReply = "",
                         error = friendlyAiError(e),
                         lastFailedQuestion = precedingUser.content,
+                        lastFailedAttachments = savedAttachments,
                     )
                 }
             }
@@ -577,7 +591,13 @@ class TutorViewModel(
         }
         viewModelScope.launch {
             repository.clearTutorHistoryForSubject(targetSubject)
-            _uiState.update { it.copy(error = null, lastFailedQuestion = null) }
+            _uiState.update {
+                it.copy(
+                    error = null,
+                    lastFailedQuestion = null,
+                    lastFailedAttachments = emptyList(),
+                )
+            }
         }
     }
 

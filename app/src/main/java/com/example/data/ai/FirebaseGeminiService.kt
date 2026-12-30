@@ -68,12 +68,16 @@ class FirebaseGeminiService(
     private val context: Context? = null,
 ) : AiStudyService {
 
-    private fun ensureFirebaseReady() {
-        val ctx = context ?: return
+    private fun ensureFirebaseAppReady(): com.google.firebase.FirebaseApp? {
+        val ctx = context ?: return null
         val diag = firebaseConfigDiagnostic(ctx)
         if (diag != null) {
             throw IllegalStateException(diag)
         }
+        // Idempotent guard: ensures App Check is installed before any Firebase.ai call
+        // even if a service method runs outside MainActivity.
+        configureAppCheck(ctx, null)
+        return ensureFirebaseApp(ctx)
     }
 
     private fun baseModel(
@@ -83,8 +87,9 @@ class FirebaseGeminiService(
         schema: Schema? = null,
         maxTokens: Int = 4096,
     ): GenerativeModel {
-        ensureFirebaseReady()
-        return Firebase.ai.generativeModel(
+        val app = ensureFirebaseAppReady()
+        val firebaseAi = if (app != null) Firebase.ai(app = app) else Firebase.ai
+        return firebaseAi.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 maxOutputTokens = maxTokens
@@ -519,8 +524,9 @@ internal fun buildTutorUserContent(
             TutorAttachmentKind.IMAGE -> {
                 val bytes = att.inlineBytes
                 if (bytes != null && bytes.isNotEmpty()) {
+                    val safeMime = com.example.data.tutor.normalizeImageMimeType(att.mimeType)
                     text("Attached image (${att.displayName}) — inspect carefully (text, formulas, diagrams, handwriting, chemical equations):")
-                    inlineData(bytes, att.mimeType)
+                    inlineData(bytes, safeMime)
                 }
             }
             TutorAttachmentKind.PDF -> {

@@ -13,19 +13,30 @@ import com.example.data.ai.GeneratedConceptMapDraft
 import com.example.data.ai.GeneratedQuizDraft
 import com.example.data.ai.buildValidChatHistory
 import com.example.data.ai.configureAppCheck
+import com.example.data.ai.currentInstallCallCount
+import com.example.data.ai.currentInstalledProviderName
+import com.example.data.ai.debugAppCheckFingerprint
 import com.example.data.ai.debugAppCheckToken
 import com.example.data.ai.firebaseConfigDiagnostic
 import com.example.data.ai.friendlyAiError
 import com.example.data.ai.isTransientAiFailure
+import com.example.data.ai.maskSecretFingerprint
 import com.example.data.ai.parseCompleteJsonObject
 import com.example.data.ai.resetAppCheckInstallStateForTest
 import com.example.data.ai.rootCauseSummary
 import com.example.data.tutor.TutorAttachment
 import com.example.data.tutor.TutorAttachmentKind
+import com.example.data.tutor.TutorAttachmentManager
 import com.example.data.tutor.TutorAttachmentPayload
 import com.example.data.tutor.decodeTutorAttachments
 import com.example.data.tutor.encodeTutorAttachments
 import com.example.data.tutor.extractDocxText
+import com.example.data.tutor.normalizeImageMimeType
+import com.example.data.tutor.sniffMimeFromBytes
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import java.io.File
 import com.example.ui.components.formatInlineMathToUnicode
 import com.example.ui.components.looksLikeEquation
 import com.example.ui.components.parseMarkdownBlocks
@@ -668,6 +679,232 @@ class ExampleRobolectricTest {
 
             collectJob.cancel()
         } finally {
+            Dispatchers.resetMain()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `app check initializes Debug provider once and syncs secret before provider install`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(context)!!
+        val prefs = context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.${app.persistenceKey}",
+            Context.MODE_PRIVATE,
+        )
+        prefs.edit().clear().commit()
+        resetAppCheckInstallStateForTest()
+
+        // Install with NO intent token — secret MUST be committed synchronously before provider install!
+        configureAppCheck(context, null)
+        assertEquals("Debug", currentInstalledProviderName())
+        assertEquals(1, currentInstallCallCount())
+
+        val storedSecret = prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
+        val copiedSecret = AppCheckProviderInstaller.currentDebugToken(context)
+        assertTrue(!storedSecret.isNullOrBlank())
+        assertEquals("Copied token must exactly match persisted provider secret", storedSecret, copiedSecret)
+        assertEquals(storedSecret, debugAppCheckToken(context))
+
+        // Masked fingerprint must never expose full secret
+        val fp = debugAppCheckFingerprint(context)!!
+        assertTrue(fp.contains("…"))
+        assertFalse(fp == storedSecret)
+        assertEquals("****", maskSecretFingerprint("short"))
+
+        // Second configureAppCheck call must remain idempotent
+        configureAppCheck(context, Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "ignored-second"))
+        assertEquals(1, currentInstallCallCount())
+        assertEquals(storedSecret, debugAppCheckToken(context))
+    }
+
+    @Test
+    fun `magic byte sniffer and mime normalizer identify all supported formats`() {
+        assertEquals("image/jpeg", sniffMimeFromBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
+        assertEquals("image/png", sniffMimeFromBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)))
+        assertEquals("image/webp", sniffMimeFromBytes("RIFF1234WEBP".toByteArray(Charsets.US_ASCII)))
+        assertEquals("image/gif", sniffMimeFromBytes("GIF89a".toByteArray(Charsets.US_ASCII)))
+        assertEquals("image/heic", sniffMimeFromBytes(byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray(Charsets.US_ASCII)))
+        assertEquals("image/avif", sniffMimeFromBytes(byteArrayOf(0, 0, 0, 24) + "ftypavif".toByteArray(Charsets.US_ASCII)))
+        assertEquals("application/pdf", sniffMimeFromBytes("%PDF-1.7".toByteArray(Charsets.US_ASCII)))
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            sniffMimeFromBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0, 0)),
+        )
+        assertNull(sniffMimeFromBytes(byteArrayOf(0x01, 0x02, 0x03)))
+
+        assertEquals("image/jpeg", normalizeImageMimeType("image/jpg"))
+        assertEquals("image/jpeg", normalizeImageMimeType(null))
+        assertEquals("image/png", normalizeImageMimeType("image/png"))
+        assertEquals("image/webp", normalizeImageMimeType("image/webp"))
+    }
+
+    @Test
+    fun `image attachment manager imports multiple images downsamples and rejects invalid uris`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = TutorAttachmentManager(context)
+        val tmpDir = File(context.cacheDir, "test_media_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // Valid PNG (extensionless filename to prove magic-byte sniffing works!)
+            val pngFile = File(tmpDir, "gallery_item_1")
+            val bmp1 = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888)
+            pngFile.outputStream().use { bmp1.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp1.recycle()
+
+            // Valid JPEG
+            val jpgFile = File(tmpDir, "photo.jpg")
+            val bmp2 = Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888)
+            jpgFile.outputStream().use { bmp2.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            bmp2.recycle()
+
+            val res1 = manager.importFromUri(Uri.fromFile(pngFile), fromCamera = false)
+            val res2 = manager.importFromUri(Uri.fromFile(jpgFile), fromCamera = false)
+            assertTrue("PNG import should succeed: ${res1.exceptionOrNull()}", res1.isSuccess)
+            assertTrue("JPEG import should succeed: ${res2.exceptionOrNull()}", res2.isSuccess)
+
+            val att1 = res1.getOrThrow()
+            val att2 = res2.getOrThrow()
+            assertEquals(TutorAttachmentKind.IMAGE, att1.kind)
+            assertEquals("image/jpeg", att1.mimeType)
+            assertTrue(File(att1.localFilePath).exists())
+            assertTrue(att1.sizeBytes > 0L)
+
+            val payloads = manager.buildPayloads(listOf(att1, att2))
+            assertEquals(2, payloads.size)
+            assertTrue(payloads.all { it.inlineBytes?.isNotEmpty() == true && it.mimeType == "image/jpeg" })
+
+            // Empty file must fail cleanly with clear error
+            val emptyFile = File(tmpDir, "empty.jpg").apply { writeBytes(ByteArray(0)) }
+            val emptyRes = manager.importFromUri(Uri.fromFile(emptyFile))
+            assertTrue(emptyRes.isFailure)
+            assertTrue(emptyRes.exceptionOrNull()?.message.orEmpty().contains("empty", ignoreCase = true))
+
+            // Inaccessible / missing URI must fail cleanly
+            val missingRes = manager.importFromUri(Uri.fromFile(File(tmpDir, "does_not_exist.jpg")))
+            assertTrue(missingRes.isFailure)
+
+            // Unsupported binary format must fail cleanly
+            val badFile = File(tmpDir, "archive.xyz").apply { writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6)) }
+            val badRes = manager.importFromUri(Uri.fromFile(badFile))
+            assertTrue(badRes.isFailure)
+            assertTrue(badRes.exceptionOrNull()?.message.orEmpty().contains("unsupported", ignoreCase = true))
+
+            manager.deleteAttachments(listOf(att1, att2))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `camera capture uri creates private fileprovider path and supports import and cleanup`() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val manager = TutorAttachmentManager(context)
+            val (uri, tempFile) = manager.createCameraCaptureUri()
+            assertEquals("content", uri.scheme)
+            assertTrue(uri.authority!!.endsWith(".fileprovider"))
+
+            val bmp = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888)
+            tempFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            bmp.recycle()
+
+            val imported = manager.importFromUri(uri, fromCamera = true)
+            assertTrue("Camera import should succeed: ${imported.exceptionOrNull()}", imported.isSuccess)
+            val att = imported.getOrThrow()
+            assertTrue(att.fromCamera)
+            assertEquals(TutorAttachmentKind.IMAGE, att.kind)
+            assertTrue(File(att.localFilePath).exists())
+
+            val decodedCheck = BitmapFactory.decodeFile(att.localFilePath)
+            assertTrue(decodedCheck != null && decodedCheck.width > 0 && decodedCheck.height > 0)
+            decodedCheck?.recycle()
+
+            manager.deleteTempCameraFile(tempFile)
+            assertFalse(tempFile.exists())
+            manager.deleteLocalAttachment(att.localFilePath)
+            Unit
+        }
+    }
+
+    @Test
+    fun `tutor viewmodel preserves image attachments across retry and regenerate`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MindForgeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val manager = TutorAttachmentManager(context)
+        val srcFile = File(context.cacheDir, "retry_img_${System.nanoTime()}.jpg")
+        try {
+            val bmp = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+            srcFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            bmp.recycle()
+
+            var failOnce = true
+            val receivedAttachmentCounts = mutableListOf<Int>()
+            val fakeAi = object : AiStudyService {
+                override fun streamStudyNote(material: StudyMaterial, pdfBytes: ByteArray?, category: NoteCategory): Flow<String> = flow { }
+                override fun streamTutorReply(
+                    history: List<TutorMessage>,
+                    question: String,
+                    subject: String,
+                    level: ExplanationLevel,
+                    attachments: List<TutorAttachmentPayload>,
+                ): Flow<String> = flow {
+                    receivedAttachmentCounts.add(attachments.size)
+                    if (failOnce) throw RuntimeException("Temporary network error")
+                    emit("Solved from ${attachments.size} attached image(s).")
+                }
+                override suspend fun generateQuiz(
+                    material: StudyMaterial?, pdfBytes: ByteArray?, subject: String,
+                    difficulty: QuizDifficulty, questionCount: Int,
+                    includeMultipleChoice: Boolean, includeTrueFalse: Boolean,
+                ): GeneratedQuizDraft = throw UnsupportedOperationException()
+                override suspend fun generateConceptMap(material: StudyMaterial, pdfBytes: ByteArray?): GeneratedConceptMapDraft =
+                    throw UnsupportedOperationException()
+            }
+
+            val repo = MindForgeRepository(db, DocumentImporter(context), fakeAi, manager)
+            val vm = TutorViewModel(repo, PreferencesStore(context))
+            val collectJob = launch { vm.messages.collect { } }
+
+            fun awaitIdle(condition: () -> Boolean) {
+                repeat(100) {
+                    advanceUntilIdle()
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    if (condition()) return
+                    Thread.sleep(20)
+                }
+            }
+
+            vm.setSubject("Physics")
+            vm.addAttachmentsFromUris(listOf(Uri.fromFile(srcFile)), fromCamera = false)
+            awaitIdle { !vm.uiState.value.isProcessingAttachment && vm.uiState.value.activePendingAttachments.size == 1 }
+            assertEquals(1, vm.uiState.value.activePendingAttachments.size)
+
+            // 1. Send fails — attachment must be retained for retry!
+            vm.sendQuestion("Solve this circuit problem")
+            awaitIdle { !vm.uiState.value.isResponding }
+            assertEquals(1, receivedAttachmentCounts[0])
+            assertEquals(1, vm.uiState.value.lastFailedAttachments.size)
+
+            // 2. Retry succeeds and MUST resend the image attachment!
+            failOnce = false
+            vm.retryLastFailed()
+            awaitIdle { !vm.uiState.value.isResponding }
+            assertEquals(1, receivedAttachmentCounts[1])
+
+            // 3. Regenerate MUST also resend the image attachment!
+            val lastModel = repo.getTutorHistoryForSubject("Physics").last()
+            vm.regenerateLastResponse(lastModel)
+            awaitIdle { !vm.uiState.value.isResponding }
+            assertEquals(1, receivedAttachmentCounts[2])
+
+            collectJob.cancel()
+            repo.clearTutorHistoryForSubject("Physics")
+        } finally {
+            srcFile.delete()
             Dispatchers.resetMain()
             db.close()
         }
