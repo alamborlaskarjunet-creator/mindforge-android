@@ -38,7 +38,9 @@ internal object AppCheckProviderInstaller {
         Log.i(
             TAG,
             "Debug secret ready before provider install " +
-                "(source=${if (intentToken != null) "intent" else "store"}, fingerprint=${maskSecretFingerprint(activeSecret)})."
+                "(source=${if (intentToken != null) "intent" else "store"}, " +
+                "fingerprint=${maskSecretFingerprint(activeSecret)}, " +
+                "storeKeySuffix=${maskSecretFingerprint(app.persistenceKey)})."
         )
 
         val appCheck = FirebaseAppCheck.getInstance(app)
@@ -49,7 +51,8 @@ internal object AppCheckProviderInstaller {
         Log.i(
             TAG,
             "DebugAppCheckProviderFactory installed for project '${app.options.projectId}' " +
-                "(app='${app.name}', package='${appContext.packageName}')."
+                "(app='${app.name}', appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                "package='${appContext.packageName}', autoRefresh=true)."
         )
 
         probeToken(app = app, appContext = appContext, forceRefresh = false)
@@ -57,34 +60,54 @@ internal object AppCheckProviderInstaller {
     }
 
     fun probeToken(app: FirebaseApp, appContext: Context, forceRefresh: Boolean) {
-        val fingerprint = synchronized(secretLock) {
-            debugPrefs(appContext, app).getString(DEBUG_SECRET_KEY, null)?.let(::maskSecretFingerprint) ?: "<none>"
+        val rawSecret = synchronized(secretLock) {
+            debugPrefs(appContext, app).getString(DEBUG_SECRET_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
         }
+        val fingerprint = maskSecretFingerprint(rawSecret)
         val appCheck = FirebaseAppCheck.getInstance(app)
         appCheck.getAppCheckToken(forceRefresh)
             .addOnSuccessListener { token ->
                 val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
                 Log.i(
                     TAG,
-                    "App Check debug token acquired (fingerprint=$fingerprint, forceRefresh=$forceRefresh, expiresIn=${remainingSec}s)."
+                    "App Check debug token acquired (project='${app.options.projectId}', " +
+                        "appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                        "fingerprint=$fingerprint, forceRefresh=$forceRefresh, " +
+                        "tokenLength=${token.token.length}, expiresIn=${remainingSec}s)."
                 )
                 updateAppCheckStatus(AppCheckStatus.Ready(provider = "Debug", expiresInSeconds = remainingSec))
             }
             .addOnFailureListener { error ->
-                val reason = error.message?.take(200) ?: error.javaClass.simpleName
+                val sanitized = sanitizeSecretText(error.message, rawSecret)
+                    .take(200)
+                    .ifEmpty { error.javaClass.simpleName }
                 Log.e(
                     TAG,
-                    "App Check debug token exchange failed (fingerprint=$fingerprint, forceRefresh=$forceRefresh, " +
-                        "type=${error.javaClass.simpleName}): $reason. " +
-                        "Verify this device's copied debug token is registered in Firebase Console → App Check → Apps → Manage debug tokens."
+                    "App Check debug token exchange failed (project='${app.options.projectId}', " +
+                        "appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                        "fingerprint=$fingerprint, forceRefresh=$forceRefresh, " +
+                        "type=${error.javaClass.simpleName}): $sanitized. " +
+                        "Confirm this install's debug token is registered in Firebase Console → App Check → Apps → " +
+                        "Manage debug tokens (and check Replay Protection / RetryManager backoff)."
                 )
                 updateAppCheckStatus(
                     AppCheckStatus.Failed(
                         provider = "Debug",
-                        reason = reason,
+                        reason = sanitized,
                     )
                 )
             }
+    }
+
+    fun debugFingerprintOnly(context: Context): String? {
+        val app = ensureFirebaseApp(context) ?: return null
+        return synchronized(secretLock) {
+            debugPrefs(context.applicationContext, app)
+                .getString(DEBUG_SECRET_KEY, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::maskSecretFingerprint)
+        }
     }
 
     fun currentDebugToken(context: Context): String? {

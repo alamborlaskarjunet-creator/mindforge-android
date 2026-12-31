@@ -23,7 +23,8 @@ internal object AppCheckProviderInstaller {
         Log.i(
             TAG,
             "PlayIntegrityAppCheckProviderFactory installed for project '${app.options.projectId}' " +
-                "(app='${app.name}', package='${appContext.packageName}')."
+                "(app='${app.name}', appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                "package='${appContext.packageName}', autoRefresh=true)."
         )
 
         probeToken(app = app, appContext = appContext, forceRefresh = false)
@@ -37,7 +38,9 @@ internal object AppCheckProviderInstaller {
                 val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
                 Log.i(
                     TAG,
-                    "App Check Play Integrity token acquired (forceRefresh=$forceRefresh, expiresIn=${remainingSec}s)."
+                    "App Check Play Integrity token acquired (project='${app.options.projectId}', " +
+                        "appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                        "forceRefresh=$forceRefresh, tokenLength=${token.token.length}, expiresIn=${remainingSec}s)."
                 )
                 updateAppCheckStatus(
                     AppCheckStatus.Ready(
@@ -47,20 +50,26 @@ internal object AppCheckProviderInstaller {
                 )
             }
             .addOnFailureListener { error ->
-                val reason = error.message?.take(200) ?: error.javaClass.simpleName
+                val sanitized = sanitizeSecretText(error.message, null)
+                    .take(200)
+                    .ifEmpty { error.javaClass.simpleName }
                 Log.e(
                     TAG,
-                    "App Check Play Integrity token exchange failed (forceRefresh=$forceRefresh, " +
-                        "type=${error.javaClass.simpleName}): $reason"
+                    "App Check Play Integrity token exchange failed (project='${app.options.projectId}', " +
+                        "appIdFp='${maskSecretFingerprint(app.options.applicationId)}', " +
+                        "forceRefresh=$forceRefresh, type=${error.javaClass.simpleName}): $sanitized. " +
+                        "Confirm Play Integrity API is enabled and the release SHA-256 fingerprint is registered in Firebase Console."
                 )
                 updateAppCheckStatus(
                     AppCheckStatus.Failed(
                         provider = "PlayIntegrity",
-                        reason = reason,
+                        reason = sanitized,
                     )
                 )
             }
     }
+
+    fun debugFingerprintOnly(context: Context): String? = null
 
     fun currentDebugToken(context: Context): String? = null
 }

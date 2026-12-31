@@ -17,6 +17,7 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FinishReason
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseStoppedException
@@ -49,6 +50,7 @@ private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val USE_LIMITED_USE_APP_CHECK_TOKENS = true
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -88,7 +90,22 @@ class FirebaseGeminiService(
         maxTokens: Int = 4096,
     ): GenerativeModel {
         val app = ensureFirebaseAppReady()
-        val firebaseAi = if (app != null) Firebase.ai(app = app) else Firebase.ai
+        val firebaseAi = if (app != null) {
+            Firebase.ai(
+                app = app,
+                backend = GenerativeBackend.googleAI(),
+                useLimitedUseAppCheckTokens = USE_LIMITED_USE_APP_CHECK_TOKENS,
+            )
+        } else {
+            Firebase.ai(
+                backend = GenerativeBackend.googleAI(),
+                useLimitedUseAppCheckTokens = USE_LIMITED_USE_APP_CHECK_TOKENS,
+            )
+        }
+        Log.d(
+            TAG,
+            "Creating GenerativeModel '$modelName' [${safeAppCheckDiagnostics(context, USE_LIMITED_USE_APP_CHECK_TOKENS)}]",
+        )
         return firebaseAi.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
@@ -103,6 +120,23 @@ class FirebaseGeminiService(
             },
             systemInstruction = systemInstructionText?.let { text -> content { text(text) } },
         )
+    }
+
+    private fun enrichIfAppCheckFailure(operation: String, error: Exception): Exception {
+        if (!isAppCheckOrForbiddenFailure(error)) return error
+        val diag = safeAppCheckDiagnostics(context, USE_LIMITED_USE_APP_CHECK_TOKENS)
+        Log.e(TAG, "AI verification failure in $operation [cause=${rootCauseSummary(error)}, $diag]", error)
+        val status = appCheckStatus.value
+        if (status is AppCheckStatus.Failed) {
+            val serverDetail = causeChain(error).lastOrNull { !it.message.isNullOrBlank() }?.message?.trim()?.take(140)
+            val detailPart = serverDetail?.let { " ($it)" }.orEmpty()
+            return AppCheckVerificationException(
+                "AI service verification failed (403)$detailPart. " +
+                    "App Check (${status.provider}) failed to acquire a valid token: ${status.reason}",
+                error,
+            )
+        }
+        return error
     }
 
     private val noteSystemPrompt =
@@ -236,13 +270,19 @@ class FirebaseGeminiService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (emittedAny || !isTransientAiFailure(e)) throw e
+            if (emittedAny || !isTransientAiFailure(e)) throw enrichIfAppCheckFailure("streamStudyNote", e)
             Log.w(TAG, "Primary note stream hit transient error; falling back", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                fallbackNoteModel.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) emit(delta)
+            try {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    fallbackNoteModel.generateContentStream(prompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) emit(delta)
+                    }
                 }
+            } catch (fallbackErr: CancellationException) {
+                throw fallbackErr
+            } catch (fallbackErr: Exception) {
+                throw enrichIfAppCheckFailure("streamStudyNote(fallback)", fallbackErr)
             }
         }
     }
@@ -311,15 +351,21 @@ class FirebaseGeminiService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (emittedAny || !isTransientAiFailure(e)) throw e
+            if (emittedAny || !isTransientAiFailure(e)) throw enrichIfAppCheckFailure("streamTutorReply", e)
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary tutor hit transient error (${rootCauseSummary(e)}); falling back", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                val chat = fallback.startChat(history = chatHistory)
-                chat.sendMessageStream(userMessageContent).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) emit(delta)
+            try {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    val chat = fallback.startChat(history = chatHistory)
+                    chat.sendMessageStream(userMessageContent).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) emit(delta)
+                    }
                 }
+            } catch (fallbackErr: CancellationException) {
+                throw fallbackErr
+            } catch (fallbackErr: Exception) {
+                throw enrichIfAppCheckFailure("streamTutorReply(fallback)", fallbackErr)
             }
         }
     }
@@ -508,11 +554,27 @@ class FirebaseGeminiService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
+            if (!isTransientAiFailure(e)) throw enrichIfAppCheckFailure("runWithFallback", e)
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        } catch (fallbackErr: CancellationException) {
+            throw fallbackErr
+        } catch (fallbackErr: Exception) {
+            throw enrichIfAppCheckFailure("runWithFallback(fallback)", fallbackErr)
+        }
     }
+}
+
+internal class AppCheckVerificationException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
+internal fun isAppCheckOrForbiddenFailure(error: Throwable): Boolean {
+    val combined = causeChain(error).mapNotNull { it.message?.lowercase() }.joinToString(" | ")
+    return "app check" in combined || "attestation" in combined || Regex("\\b403\\b").containsMatchIn(combined)
 }
 
 internal fun buildTutorUserContent(
@@ -706,6 +768,8 @@ fun friendlyAiError(error: Throwable): String {
             error.message ?: "Firebase is not initialized in this build."
         "default firebaseapp is not initialized" in combinedMsg ->
             "Firebase is not initialized in this build. Verify app/google-services.json matches com.aistudio.mindforge.kxqtrm and rebuild."
+        error is AppCheckVerificationException ->
+            error.message ?: "AI service verification failed (403). Ensure Firebase AI Logic and App Check are configured."
         "app check" in combinedMsg || "attestation" in combinedMsg || "403" in combinedMsg -> {
             val detail = rootDetail?.let { " ($it)" }.orEmpty()
             "AI service verification failed (403)$detail. Ensure Firebase AI Logic and App Check are configured for this build."
